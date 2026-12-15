@@ -127,7 +127,7 @@ npm run sim:bots      # bot stats and win rates, e.g. node scripts/sim-bots.js 3
 - **Bots play legal poker:** in `npm test` the 50 rule-based bots play 3,989 hands (21,153 decisions) of 8-handed cash, short-stacked ante tables,
   heads-up and two full Sit & Gos, and the 9 coach-driven bots play 90 more hands: 0 illegal actions, chips always add up.
 - **Bots play their label:** each bot's measured VPIP / PFR / AF / WTSD lands in its catalogue range (the rule-based bots, Solver-lite and Nash in `npm test`;
-  `node scripts/calibrate-bots.js --verify --advisor` measures all 59 on 8,000 hands each). Signature habits are tested one by one: the calling station never folds a pair,
+  all 59 with `node scripts/calibrate-bots.js --verify --advisor`: 0 outside their ranges on 8,000 hands each). Signature habits are tested one by one: the calling station never folds a pair,
   the pot-odds robot calls exactly at the price, each leak trainer shows its leak, the short-stacker stays short, the Mirror follows your style.
 - **Solver-lite vs weak bots**, bb/100 ± 95% interval, 100 bb stacks, 5,000 hands per cell
   (`node scripts/sim-bots.js 5000 vs:gto:station,fish,maniac,whale,random,callbot 7`):
@@ -138,6 +138,8 @@ npm run sim:bots      # bot stats and win rates, e.g. node scripts/sim-bots.js 3
   | 6-max, against 5 | +252 ± 71 | +61 ± 22 | +101 ± 65 | +139 ± 77 | +405 ± 128 | +575 ± 132 |
 
   \* 20,000 hands (seeds 7 to 10 pooled). Heads-up against the fish the edge is too small to call: the interval includes zero.
+  The Shark, which adapts to its opponents' tracked stats, does beat the fish over 20,000 hands with the same seeds: +33 ± 19 heads-up, +46 ± 25 at 6-max
+  (`node scripts/sim-bots.js 5000 vs:shark:fish <seed>`).
 - **Fair play:** bots only see what a real player sees: their own cards, the public action, and cards shown at showdown.
 - **Multiplayer privacy:** every message to every client is checked against the server's cards as it is sent (300+ hands with
   random, stale, foreign and illegal actions, timeouts and dropped connections, plus 5,000 garbage messages): no other player's
