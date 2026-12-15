@@ -1,4 +1,4 @@
-// Lobby check (Playwright, headless): dev/lobby.html on port 8102, desktop 1440x900 and phone 390x844, dark and
+// Lobby check (Playwright, headless): dev/lobby.html on port $PORT (default 8102), desktop 1440x900 and phone 390x844, dark and
 // light, against the real bot catalogue (src/bots/catalog.js through src/ui/bridge.js).
 // Checks: every mode produces a valid Session (built and dealt by the harness), picker search / filters / tabs /
 // assign / random / Esc, the bot builder saves a bot that appears under 'My bots' and is seated with its params,
@@ -10,8 +10,8 @@ import { mkdirSync } from 'node:fs';
 import { startServer } from './serve.js';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
-const PORT = 8102;
-const SHOTS = process.env.SHOTS || '/tmp/claude-0/-home-user-pokerSim/0074b599-8a57-5b55-8eb4-be35d4620402/scratchpad/shots';
+const PORT = Number(process.env.PORT) || 8102;
+const SHOTS = process.env.SHOTS || 'screenshots';
 mkdirSync(SHOTS, { recursive: true });
 
 const DESKTOP = { width: 1440, height: 900 };

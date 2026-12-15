@@ -1,5 +1,5 @@
 // Playwright check of the Coach & Stats overlay, the HUD layer and the push/fold drill panel (OVERLAY agent).
-// Drives the dev harness dev/overlay.html (a real Controller game with the stub bots) on port 8103 at 1440x900 and
+// Drives the dev harness dev/overlay.html (a real Controller game with the stub bots) on port $PORT (default 8103) at 1440x900 and
 // 390x844, dark and light. Fails on console errors / page errors, visible 'NaN' / 'undefined' / 'null', horizontal
 // overflow, the page scrolling on the phone, or a broken flow (tabs, snaps, coach timing, hint, HUD, review, drill).
 // Usage: node scripts/ui-overlay-check.js            (SHOTS=<dir> saves overlay-*.png screenshots there)
@@ -8,7 +8,7 @@ import { mkdirSync } from 'node:fs';
 import { startServer } from './serve.js';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
-const PORT = 8103;
+const PORT = Number(process.env.PORT) || 8103;
 const BASE = `http://localhost:${PORT}/dev/overlay.html`;
 const SHOTS = process.env.SHOTS || '';
 if (SHOTS) mkdirSync(SHOTS, { recursive: true });
