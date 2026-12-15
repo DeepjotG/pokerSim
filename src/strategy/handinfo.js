@@ -8,7 +8,7 @@
 // postflop strategy as cheap features. Equity calculations stay in core/equity.js.
 
 import { evaluate, describeScore, straightHigh } from '../core/evaluator.js';
-import { RANK_NAMES, rankOf, suitOf, handClass } from '../core/cards.js';
+import { RANK_NAMES, RANK_PLURALS, rankOf, suitOf, handClass } from '../core/cards.js';
 import { CLASS_PERCENTILE } from '../core/ranges.js';
 
 const popcount = (x) => {
@@ -161,10 +161,10 @@ export function classifyHand(hole, board) {
         made = 'Trips on the board';
         tier = h1 >= 11 ? 'medium' : 'weak';
       } else if (brc[p1] === 2) {
-        made = `Trips (${RANK_NAMES[p1].toLowerCase()}s)`;
+        made = `Trips (${RANK_PLURALS[p1].toLowerCase()})`;
         tier = 'strong';
       } else {
-        made = `Set of ${RANK_NAMES[p1].toLowerCase()}s`;
+        made = `Set of ${RANK_PLURALS[p1].toLowerCase()}`;
         tier = 'monster';
       }
       break;
@@ -174,7 +174,7 @@ export function classifyHand(hole, board) {
         made = 'Two pair on the board';
         tier = h1 >= 11 ? 'weak' : 'air';
       } else if (pocket) {
-        made = `Two pair (pocket ${RANK_NAMES[h1].toLowerCase()}s + board pair)`;
+        made = `Two pair (pocket ${RANK_PLURALS[h1].toLowerCase()} + board pair)`;
         tier = h1 > bRanks[0] ? 'strong' : 'medium';
       } else if (brc[h1] === 1 && brc[h2] === 1 && h1 !== h2) {
         const iA = bRanks.indexOf(h1);
@@ -196,13 +196,13 @@ export function classifyHand(hole, board) {
         tier = h1 === 12 ? 'weak' : 'air';
       } else if (pocket) {
         if (p1 > bRanks[0]) {
-          made = `Overpair (${RANK_NAMES[p1].toLowerCase()}s)`;
+          made = `Overpair (${RANK_PLURALS[p1].toLowerCase()})`;
           tier = 'strong';
         } else if (p1 < bRanks[bRanks.length - 1]) {
-          made = `Underpair (${RANK_NAMES[p1].toLowerCase()}s)`;
+          made = `Underpair (${RANK_PLURALS[p1].toLowerCase()})`;
           tier = 'weak';
         } else {
-          made = `Pocket ${RANK_NAMES[p1].toLowerCase()}s under the top card`;
+          made = `Pocket ${RANK_PLURALS[p1].toLowerCase()} under the top card`;
           tier = p1 > bRanks[1] ? 'medium' : 'weak';
         }
       } else {

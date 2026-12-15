@@ -212,6 +212,10 @@ export class Controller {
       const who = e.player === s.hero ? 'You rebuy' : `${s.game.players[e.player].name} rebuys`;
       this.emit('toast', { kind: 'info', text: `${who} for ${fmtAmt(e.amount, { bb: s.game.bigBlind, units: this.settings.units })}` });
     }
+    const fmt = (x) => fmtAmt(x, { bb: s.game.bigBlind, units: this.settings.units });
+    for (const e of s.hand.events.filter((x) => x.type === 'restack')) {
+      this.emit('toast', { kind: 'info', text: `${s.game.players[e.player].name} cashes out ${fmt(e.cashedOut)} and sits back down with ${fmt(e.amount)}` });
+    }
     this._flush();
     this._step(Math.max(this._dur(500), this._animMs || 0));
     return true;
@@ -481,6 +485,8 @@ export class Controller {
       lambda: this.settings.lambda,
       detail: 'full',
       icm: s.mode === 'tournament' ? { payouts: payoutsFor(s.game.players.length) } : undefined,
+      // push/fold drill: the coach answers in the jam-or-fold game the drill judges, up to its deepest stack
+      jamFoldBB: s.mode === 'pushfold' ? Math.max(...((s.cfg && s.cfg.drillStacks) || [15])) : undefined,
       seat,
     };
   }

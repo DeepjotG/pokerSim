@@ -1049,7 +1049,11 @@ export function mountOverlay({ root, controller, getSettings, setSettings, actio
     }
     const byFreq = acts.slice().sort((a, b) => (num(b.freq) ?? 0) - (num(a.freq) ?? 0));
     const top = byFreq[0];
-    const withEv = acts.filter((a) => evBBOf(a, bb) !== null);
+    // 'Highest EV' compares the plays the strategy makes, like the grading (advisor bestEV): a 0% alternative is priced
+    // against a guessed reply to an off-strategy action (aces 'jam' preflop), so it stays in the EV table only
+    const priced = acts.filter((a) => evBBOf(a, bb) !== null);
+    const playedEv = priced.filter((a) => (num(a.freq) ?? 0) > 0);
+    const withEv = playedEv.length ? playedEv : priced;
     const bestEv = withEv.length ? withEv.reduce((b, a) => (evBBOf(a, bb) > evBBOf(b, bb) ? a : b), withEv[0]) : null;
     const words = el('p.ov-best', {}, el('span.ov-best-k', {}, 'Best: '), el('b', {}, actionLabel(top, { bb, units })));
     if (num(top.freq) !== null && top.freq < 0.985) words.append(` ${fmtPct(top.freq)} of the time`);

@@ -42,6 +42,8 @@ export class Game {
       stack: startingStack,
       buyIn: null, // per-seat rebuy amount (chips); null = the table's startingStack
       rebuys: 0,
+      maxStack: null, // short buy-in seats (cash, auto-rebuy): above this the player leaves and sits back down short
+      cashedOut: 0, // chips taken off the table that way
     }));
     this.dealer = this.rng.int(seats.length) - 1;
     this.lastBlinds = null; // { sbSeat, bb, headsUp } of the last hand, for the dead-button rule (null = rotate)
@@ -77,6 +79,12 @@ export class Game {
         p.stack = amount;
         p.rebuys++;
         events.push({ type: 'rebuy', player: p.id, amount });
+      } else if (this.autoRebuy && p.maxStack > 0 && p.buyIn > 0 && p.stack > p.maxStack) {
+        // a short-stack specialist that has grown deep cashes out and sits back down with its short buy-in
+        const out = p.stack - p.buyIn;
+        p.stack = p.buyIn;
+        p.cashedOut += out;
+        events.push({ type: 'restack', player: p.id, amount: p.buyIn, cashedOut: out });
       }
     }
     const inHand = this.players.filter((p) => p.stack > 0);

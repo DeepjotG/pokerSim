@@ -23,7 +23,8 @@ import { evaluate } from '../core/evaluator.js';
 import { classifyHand, tierRank } from '../strategy/handinfo.js';
 import { solveFirstIn, equityMatrix } from '../strategy/jamfold.js';
 import { bubbleFactor } from '../strategy/icm.js';
-import { ALL_CLASSES } from '../core/ranges.js';
+import { ALL_CLASSES, comboCount } from '../core/ranges.js';
+import { preflopSpot, preflopStrategy } from '../strategy/preflop.js';
 import { getBot, DEFAULTS } from './catalog.js';
 import { preflopInfo, effectiveStack, RANKINGS } from './policy.js';
 
@@ -80,14 +81,99 @@ export function sampleAdvice(advice, view, rng) {
     }
   }
   const mix = acts.map((a) => ({ type: a.type, to: a.to, freq: Math.round(((a.freq || 0) / total) * 1000) / 1000 }));
-  const reason = (advice.reasons && advice.reasons[0] && advice.reasons[0].text) || `Near-optimal mix (${advice.source || 'advisor'})`;
   const t = pick.type;
   const L = view.legal;
+  const reason = reasonFor(advice, t, mix, L);
   let d;
   if (t === 'bet' || t === 'raise') d = { type: 'raise', amount: pick.to };
   else if (t === 'allin') d = L.canRaise ? { type: 'allin', amount: L.maxRaiseTo } : { type: L.toCall > 0 ? 'call' : 'check' };
   else d = { type: t };
   return { ...d, reason, tag: `mix:${t}`, mix };
+}
+
+const family = (t) => (t === 'bet' || t === 'raise' || t === 'allin' ? 'agg' : t);
+
+/**
+ * The reason a bot shows for the action it sampled, never one that names another action: a module's reason
+ * (kind 'bot') when it covers that action (`types`); the advisor's explanation when the action is the main line
+ * of the mix (the exploit note when the exploit changed the main line); otherwise the share of the mix it is.
+ */
+function reasonFor(advice, t, mix, L) {
+  const rs = (advice && advice.reasons) || [];
+  for (const r of rs) if (r && r.kind === 'bot' && r.text && (!r.types || r.types.includes(t))) return r.text;
+  const words = { fold: 'Folds', check: 'Checks', call: 'Calls', agg: L && L.toCall > 0 ? 'Raises' : 'Bets' };
+  const topOf = (list) => (list || []).reduce((b, a) => (!b || (a.freq || 0) > (b.freq || 0) ? a : b), null);
+  const top = topOf(mix);
+  const own = rs.filter((r) => r && r.kind !== 'bot' && r.text);
+  if (top && family(top.type) === family(t)) {
+    const base = topOf(advice.exploit && advice.exploit.baselineActions);
+    const changed = base && family(base.type) !== family(top.type);
+    const note = changed && own.find((r) => r.kind === 'exploit');
+    if (note) return note.text;
+    if (!changed && own.length) return own[0].text;
+    return `${words[family(t)] || 'Plays'}: the main line of its mix here`;
+  }
+  const share = mix.filter((a) => family(a.type) === family(t)).reduce((x, a) => x + (a.freq || 0), 0);
+  return `${words[family(t)] || 'Plays'} as the ${pct(share)} part of its mix here (mostly ${(words[family(top && top.type)] || 'plays').toLowerCase()})`;
+}
+
+/** Move a share `x` (0..1) of every continuing action to folding (adds a fold when the mix had none). */
+function foldMore(advice, x, why) {
+  if (!(x > 1e-9)) return advice;
+  const acts = (advice.actions || []).map((a) => ({ ...a }));
+  let f = acts.find((a) => a.type === 'fold');
+  if (!f) {
+    f = { type: 'fold', freq: 0 };
+    acts.push(f);
+  }
+  let moved = 0;
+  for (const a of acts) {
+    if (a === f) continue;
+    const m = (a.freq || 0) * Math.min(1, x);
+    a.freq -= m;
+    moved += m;
+  }
+  if (moved <= 1e-9) return advice;
+  f.freq += moved;
+  return withReason({ ...advice, actions: acts }, why, ['fold']);
+}
+
+const OVERFOLD = new Map(); // spot signature + factor -> extra fold share per class
+/**
+ * Preflop over-folding, weakest hands first: the spot's near-optimal strategy over all 169 classes (combo-weighted)
+ * folds a share F; the weakest continuing classes (by equity vs a random hand) fold too until the share reaches
+ * min(cap, factor x F). Returns the extra fold share (0..1 of its continuing frequency) of each class.
+ */
+function overfoldShares(spot, factor, cap) {
+  const key = spot && spot.sig ? `${spot.sig}|${factor}|${cap}` : null;
+  if (key && OVERFOLD.has(key)) return OVERFOLD.get(key);
+  const st = preflopStrategy(spot);
+  const n = ALL_CLASSES.length;
+  let tot = 0;
+  let F = 0;
+  const w = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    w[i] = comboCount(ALL_CLASSES[i]);
+    tot += w[i];
+    F += w[i] * st.fold[i];
+  }
+  F /= tot;
+  let need = (Math.min(cap, factor * F) - F) * tot;
+  const out = new Float64Array(n);
+  const order = Array.from({ length: n }, (_, i) => i).sort((a, b) => EQ_PCT[b] - EQ_PCT[a]); // weakest first
+  for (const i of order) {
+    if (need <= 1e-9) break;
+    const cont = w[i] * (1 - st.fold[i]);
+    if (cont <= 1e-9) continue;
+    const take = Math.min(1, need / cont);
+    out[i] = take;
+    need -= take * cont;
+  }
+  if (key) {
+    if (OVERFOLD.size > 500) OVERFOLD.delete(OVERFOLD.keys().next().value);
+    OVERFOLD.set(key, out);
+  }
+  return out;
 }
 
 /** Scale the fold frequency of an advice mix by `factor` (other actions shrink proportionally). */
@@ -97,11 +183,14 @@ function scaleFold(advice, factor, why) {
   if (!f || !(f.freq > 0) || f.freq >= 1) return advice;
   const nf = Math.min(1, f.freq * factor);
   const k = (1 - nf) / (1 - f.freq);
-  return withReason({ ...advice, actions: acts.map((a) => (a === f ? { ...a, freq: nf } : { ...a, freq: a.freq * k })) }, why);
+  return withReason({ ...advice, actions: acts.map((a) => (a === f ? { ...a, freq: nf } : { ...a, freq: a.freq * k })) }, why, ['fold']);
 }
 
-/** Move a share of the frequency of actions matching `from` to the first action matching `to`. */
-function moveFreq(advice, from, to, share, why) {
+/**
+ * Move a share of the frequency of actions matching `from` to the first action matching `to`. The reason explains
+ * the action the frequency moved to (or `types`).
+ */
+function moveFreq(advice, from, to, share, why, types = null) {
   const acts = (advice.actions || []).map((a) => ({ ...a }));
   const target = acts.find(to);
   if (!target) return advice;
@@ -114,11 +203,13 @@ function moveFreq(advice, from, to, share, why) {
   }
   if (moved <= 1e-9) return advice;
   target.freq += moved;
-  return withReason({ ...advice, actions: acts }, why);
+  return withReason({ ...advice, actions: acts }, why, types || (family(target.type) === 'agg' ? ['bet', 'raise', 'allin'] : [target.type]));
 }
 
-function withReason(advice, text) {
-  return { ...advice, reasons: [{ kind: 'bot', text }, ...((advice && advice.reasons) || [])] };
+/** Prepend a bot reason; `types` limits it to the actions it explains (e.g. a leak's folds). */
+function withReason(advice, text, types = null) {
+  const r = types ? { kind: 'bot', text, types } : { kind: 'bot', text };
+  return { ...advice, reasons: [r, ...((advice && advice.reasons) || [])] };
 }
 
 const isAggressive = (a) => a.type === 'bet' || a.type === 'raise' || a.type === 'allin';
@@ -314,25 +405,38 @@ const shark = {
 
 /**
  * Leak trainers: the near-optimal mix with exactly one labelled distortion (def.leak).
- *   turnOverfold   facing a turn bet, fold frequency x2
+ *   turnOverfold   facing a turn bet, continuing hands fold more the weaker they are (about x1.7 folds)
  *   no3betBluff    facing a single raise, re-raises only with value hands (the rest of the raise frequency folds)
- *   bbOverfold     big blind vs a steal (CO/BTN/SB open, no callers), fold frequency x1.6
+ *   bbOverfold     big blind vs a steal (CO/BTN/SB open, no callers), the weakest defenders fold: folds x1.6
  *   riverPassive   never bets or raises the river without the absolute nuts (checks / calls instead)
  *   calls3betsOOP  facing a 3-bet out of position after opening, 60% of the folds become calls
  */
+const TURN_SPAN = 0.45; // turnOverfold: equity above the price at which it stops folding (tuned to about x2 folds)
 const VALUE_3BET = { B8: 0.035, B7: 0.04, B6: 0.045, B5: 0.05, B4: 0.055, B3: 0.065, B2: 0.085, SB: 0.09, HU_SB: 0.12 };
 const leak = {
   filter(advice, view, bot) {
     const L = view.legal;
     switch (bot.def.leak) {
-      case 'turnOverfold':
-        if (view.street === 'turn' && L.toCall > 0) return scaleFold(advice, 2, 'Leak: folds to turn bets about twice as often as it should');
-        return advice;
+      case 'turnOverfold': {
+        if (view.street !== 'turn' || L.toCall <= 0) return advice;
+        // weakest first: a continuing hand folds with a share that falls from 1 at the price to 0 at TURN_SPAN
+        // above it (equity vs the bettor's range), so only strong hands keep calling or raising
+        const e = advice.hand && advice.hand.equity ? advice.hand.equity.vsRange : null;
+        const kn = advice.keyNumbers || {};
+        const req = Number.isFinite(kn.requiredEquity) ? kn.requiredEquity : L.toCall / (view.pot + L.toCall);
+        const why = 'Leak: folds to turn bets far too often; it continues only with strong hands';
+        if (!Number.isFinite(e)) return scaleFold(advice, 2, why);
+        return foldMore(advice, clamp((req + TURN_SPAN - e) / TURN_SPAN, 0, 1), why);
+      }
       case 'bbOverfold': {
         if (view.street !== 'preflop' || L.toCall <= 0) return advice;
         const st = preflopInfo(view);
         const steal = st.kind === 'vsOpen' && !st.callers.length && (st.key === 'BB' || st.key === 'HU_BB') && ['B3', 'B2', 'SB', 'HU_SB'].includes(st.openerKey);
-        return steal ? scaleFold(advice, 1.6, 'Leak: over-folds its big blind to steals') : advice;
+        if (!steal) return advice;
+        // weakest first: the weakest defending classes fold until the big blind folds 1.6x as often as it should
+        const spot = preflopSpot(view);
+        const x = overfoldShares(spot, 1.6, 0.9)[CLASS_IX.get(handClass(view.hole[0], view.hole[1]))];
+        return foldMore(advice, x, 'Leak: over-folds its big blind to steals (it defends only its stronger hands)');
       }
       case 'no3betBluff': {
         if (view.street !== 'preflop') return advice;
@@ -380,6 +484,15 @@ const LEARN_TEXT = {
   fold3b: ['folds too much to 3-bets', 'rarely folds to 3-bets'],
   rfi: ['opens too wide', 'opens too tight'],
   limp: ['limps too much', 'never limps'],
+};
+// the same reads in the second person, for the "Read: you ..." reasons
+const LEARN_YOU = {
+  foldCbet: ['fold too much to c-bets', 'never fold to c-bets'],
+  foldTurn: ['fold too much to turn barrels', 'call turn barrels too much'],
+  riverCall: ['call river bets too much', 'fold too much on the river'],
+  fold3b: ['fold too much to 3-bets', 'rarely fold to 3-bets'],
+  rfi: ['open too wide', 'open too tight'],
+  limp: ['limp too much', 'never limp'],
 };
 const COUNTER_TEXT = {
   foldCbet: ['c-bets every flop against you', 'stops c-bet bluffing against you'],
@@ -482,12 +595,12 @@ const adaptive = {
       const cls = handClass(view.hole[0], view.hole[1]);
       const p = EQ_PCT[CLASS_IX.get(cls)];
       if (st.kind === 'vsOpen' && st.lastRaiser === hero && L.toCall > 0) {
-        if (reads.fold3b === 1 && p <= 0.45) return moveFreq(advice, (a) => a.type === 'fold' || a.type === 'call', isAggressive, 0.6 * k, `Read: you ${LEARN_TEXT.fold3b[0]}, so it ${COUNTER_TEXT.fold3b[0]}`);
-        if (reads.rfi === 1 && p <= 0.4) return moveFreq(advice, (a) => a.type === 'fold', (a) => a.type === 'call' || isAggressive(a), 0.5 * k, `Read: you ${LEARN_TEXT.rfi[0]}, so it ${COUNTER_TEXT.rfi[0]}`);
-        if (reads.fold3b === -1) return moveFreq(advice, (a) => isAggressive(a) && p > 0.06, (a) => a.type === 'fold', 0.7 * k, `Read: you ${LEARN_TEXT.fold3b[1]}, so it ${COUNTER_TEXT.fold3b[1]}`);
+        if (reads.fold3b === 1 && p <= 0.45) return moveFreq(advice, (a) => a.type === 'fold' || a.type === 'call', isAggressive, 0.6 * k, `Read: you ${LEARN_YOU.fold3b[0]}, so it ${COUNTER_TEXT.fold3b[0]}`);
+        if (reads.rfi === 1 && p <= 0.4) return moveFreq(advice, (a) => a.type === 'fold', (a) => a.type === 'call' || isAggressive(a), 0.5 * k, `Read: you ${LEARN_YOU.rfi[0]}, so it ${COUNTER_TEXT.rfi[0]}`);
+        if (reads.fold3b === -1) return moveFreq(advice, (a) => isAggressive(a) && p > 0.06, (a) => a.type === 'fold', 0.7 * k, `Read: you ${LEARN_YOU.fold3b[1]}, so it ${COUNTER_TEXT.fold3b[1]}`);
       }
       if (st.kind === 'limped' && st.limpers.includes(hero) && reads.limp === 1 && p <= 0.35) {
-        return moveFreq(advice, (a) => a.type === 'check' || a.type === 'call', isAggressive, 0.7 * k, `Read: you ${LEARN_TEXT.limp[0]}, so it ${COUNTER_TEXT.limp[0]}`);
+        return moveFreq(advice, (a) => a.type === 'check' || a.type === 'call', isAggressive, 0.7 * k, `Read: you ${LEARN_YOU.limp[0]}, so it ${COUNTER_TEXT.limp[0]}`);
       }
       return advice;
     }
@@ -501,17 +614,17 @@ const adaptive = {
     })();
     const flopAgg = (agg.find((e) => e.street === 'flop') || {}).player;
     if (view.street === 'flop' && unopened && pfa === view.seat) {
-      if (reads.foldCbet === 1) return moveFreq(advice, (a) => a.type === 'check', sameAs(bet), k, `Read: you ${LEARN_TEXT.foldCbet[0]}, so it ${COUNTER_TEXT.foldCbet[0]}`);
-      if (reads.foldCbet === -1 && weak) return moveFreq(advice, isAggressive, (a) => a.type === 'check', k, `Read: you ${LEARN_TEXT.foldCbet[1]}, so it ${COUNTER_TEXT.foldCbet[1]}`);
+      if (reads.foldCbet === 1) return moveFreq(advice, (a) => a.type === 'check', sameAs(bet), k, `Read: you ${LEARN_YOU.foldCbet[0]}, so it ${COUNTER_TEXT.foldCbet[0]}`);
+      if (reads.foldCbet === -1 && weak) return moveFreq(advice, isAggressive, (a) => a.type === 'check', k, `Read: you ${LEARN_YOU.foldCbet[1]}, so it ${COUNTER_TEXT.foldCbet[1]}`);
     }
     if (view.street === 'turn' && unopened && flopAgg === view.seat) {
-      if (reads.foldTurn === 1) return moveFreq(advice, (a) => a.type === 'check', sameAs(bet), 0.8 * k, `Read: you ${LEARN_TEXT.foldTurn[0]}, so it ${COUNTER_TEXT.foldTurn[0]}`);
-      if (reads.foldTurn === -1 && weak) return moveFreq(advice, isAggressive, (a) => a.type === 'check', k, `Read: you ${LEARN_TEXT.foldTurn[1]}, so it ${COUNTER_TEXT.foldTurn[1]}`);
+      if (reads.foldTurn === 1) return moveFreq(advice, (a) => a.type === 'check', sameAs(bet), 0.8 * k, `Read: you ${LEARN_YOU.foldTurn[0]}, so it ${COUNTER_TEXT.foldTurn[0]}`);
+      if (reads.foldTurn === -1 && weak) return moveFreq(advice, isAggressive, (a) => a.type === 'check', k, `Read: you ${LEARN_YOU.foldTurn[1]}, so it ${COUNTER_TEXT.foldTurn[1]}`);
     }
     if (view.street === 'river' && unopened) {
-      if (reads.riverCall === 1 && weak) return moveFreq(advice, isAggressive, (a) => a.type === 'check', 1, `Read: you ${LEARN_TEXT.riverCall[0]}, so it ${COUNTER_TEXT.riverCall[0]}`);
-      if (reads.riverCall === 1 && valueish) return moveFreq(advice, (a) => a.type === 'check', sameAs(bet), 0.7 * k, `Read: you ${LEARN_TEXT.riverCall[0]}, so it ${COUNTER_TEXT.riverCall[0]}`);
-      if (reads.riverCall === -1 && weak) return moveFreq(advice, (a) => a.type === 'check', sameAs(bet), 0.6 * k, `Read: you ${LEARN_TEXT.riverCall[1]}, so it ${COUNTER_TEXT.riverCall[1]}`);
+      if (reads.riverCall === 1 && weak) return moveFreq(advice, isAggressive, (a) => a.type === 'check', 1, `Read: you ${LEARN_YOU.riverCall[0]}, so it ${COUNTER_TEXT.riverCall[0]}`);
+      if (reads.riverCall === 1 && valueish) return moveFreq(advice, (a) => a.type === 'check', sameAs(bet), 0.7 * k, `Read: you ${LEARN_YOU.riverCall[0]}, so it ${COUNTER_TEXT.riverCall[0]}`);
+      if (reads.riverCall === -1 && weak) return moveFreq(advice, (a) => a.type === 'check', sameAs(bet), 0.6 * k, `Read: you ${LEARN_YOU.riverCall[1]}, so it ${COUNTER_TEXT.riverCall[1]}`);
     }
     return advice;
   },
@@ -789,7 +902,10 @@ const mirror = {
       threeBet: clamp(blend(post(t.threeBet, 0.05), DEFAULTS.threeBet), 0, 0.25),
       limp: clamp(blend(post(t.limp, 0.05) * 3, DEFAULTS.limp), 0, 1),
       aggr: clamp(blend(0.3 + 0.17 * af, DEFAULTS.aggr), 0.1, 1),
-      bluff: clamp(blend(0.01 + 0.035 * af, DEFAULTS.bluff), 0, 0.6),
+      // bluffs, barrels and semi-bluffs carry most of a high aggression factor: they grow faster than linearly
+      bluff: clamp(blend(0.02 * af * af, DEFAULTS.bluff), 0, 0.6),
+      barrel: clamp(blend(0.08 + 0.11 * af, DEFAULTS.barrel), 0, 0.9),
+      semiBluff: clamp(blend(0.15 + 0.12 * af, DEFAULTS.semiBluff), 0, 1),
       cbet: clamp(blend(post(t.cbet, 0.55), DEFAULTS.cbet), 0, 1),
       callMargin: clamp(blend((ftb - 0.45) * 0.5, DEFAULTS.callMargin), -0.3, 0.2),
       sticky: clamp(blend((wtsd - 0.26) * 2.5, DEFAULTS.sticky), 0, 1),
@@ -1062,7 +1178,7 @@ const limpShover = {
     }
     const limped = st.heroActs[0] === 'call' && st.raises >= 1 && st.raisers[0] !== view.seat;
     if (limped && L.toCall > 0) {
-      const shoveW = effBB <= 30 ? W * 0.7 : 0.03;
+      const shoveW = effBB <= 30 ? W : 0.03; // at 30bb or less every limp shoves over a raise
       if (effBB <= 15 && p <= W * 0.35 && p > 0.05 && rng.chance(0.4)) return { type: 'call', reason: `Calls with ${cls}, planning a stop-and-go`, tag: 'call' };
       if (p <= shoveW && L.canRaise) return { type: 'allin', amount: L.maxRaiseTo, reason: `Limp-shoves ${cls} over the raise`, tag: 'limp-jam' };
       if (L.toCall <= 0.2 * view.stack && p <= W * 0.6) return { type: 'call', reason: `Limp-calls with ${cls}`, tag: 'call' };

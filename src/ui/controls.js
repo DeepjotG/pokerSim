@@ -212,8 +212,12 @@ export function mountControls(root, { controller, getSettings, setSettings, feat
   const overRow = el('div.dock-row.over-row', { hidden: true }, ovReview, ovNew, ovResults);
 
   const replayRow = el('div.dock-row.replay-row', { hidden: true });
-  const main = el('div.dock-main', {}, upper, actRow, preRow, betweenRow, foldedRow, spectRow, overRow, replayRow);
-  for (const r of [actRow, preRow, betweenRow, foldedRow, spectRow, overRow, replayRow]) r.style.gridArea = '2 / 1';
+  // ---- a shared table: sitting out, or away (the clock ran out twice): one press brings the player back
+  const awayNote = el('div.dock-status.span-2');
+  const bBack = el('button.wide-btn.primary#im-back', { type: 'button', onclick: swapGuarded(() => call('imBack')) }, 'I’m back');
+  const awayRow = el('div.dock-row.away-row', { hidden: true }, awayNote, bBack);
+  const main = el('div.dock-main', {}, upper, actRow, preRow, betweenRow, foldedRow, spectRow, overRow, replayRow, awayRow);
+  for (const r of [actRow, preRow, betweenRow, foldedRow, spectRow, overRow, replayRow, awayRow]) r.style.gridArea = '2 / 1';
   clear(root).append(strip, main);
 
   // ---- a shared table: what single-player practice has and a multiplayer table does not
@@ -311,6 +315,7 @@ export function mountControls(root, { controller, getSettings, setSettings, feat
     spectRow.hidden = m !== 'spectator';
     overRow.hidden = m !== 'over';
     replayRow.hidden = m !== 'replay';
+    awayRow.hidden = m !== 'away';
     if (m !== 'act') {
       disarm();
       // a push/fold jam-or-fold spot hides slots: restore the fixed three-button row
@@ -332,9 +337,20 @@ export function mountControls(root, { controller, getSettings, setSettings, feat
     if (st.spectating) return 'spectator';
     if (st.over && (st.phase === 'gameOver' || st.result)) return 'over';
     if (st.phase === 'hero' && st.legal) return 'act';
+    if (heroOut(st)) return 'away';
     if (st.result || st.phase === 'handOver' || st.settled === false) return 'between';
     if (st.heroInHand) return 'pre';
     return 'folded';
+  }
+
+  /**
+   * A shared table: the server plays this player's hands (away: check or fold) or deals them out (sitting out)
+   * until they say they are back. A player who sat out during a hand still plays that hand first.
+   */
+  function heroOut(st) {
+    const hero = shared && st && st.heroSeat >= 0 ? st.seats[st.heroSeat] : null;
+    if (!hero || st.over) return false;
+    return !!(hero.away || (hero.sittingOut && !st.heroInHand));
   }
 
   // ------------------------------------------------------------------ hero strip
@@ -956,8 +972,15 @@ export function mountControls(root, { controller, getSettings, setSettings, feat
     if (m === 'pre') paintPre();
     else preCall = m === 'pre' ? preCall : null;
     if (m === 'folded') {
-      clear(foldedNote).append(el('span', {}, st.heroSeat >= 0 && st.seats[st.heroSeat].stack <= 0 && !st.seats[st.heroSeat].inHand ? 'You are out of chips.' : 'You folded. The hand plays on.'));
+      const me = st.heroSeat >= 0 ? st.seats[st.heroSeat] : null;
+      const notDealt = shared && me && !me.inHand && me.stack > 0;
+      const text = me && me.stack <= 0 && !me.inHand ? 'You are out of chips.' : notDealt ? (me.waitingForBB ? 'You are dealt in when the big blind reaches you.' : 'You are dealt in from the next hand.') : 'You folded. The hand plays on.';
+      clear(foldedNote).append(el('span', {}, text));
       bSkipHand.disabled = false;
+    }
+    if (m === 'away') {
+      const me = st.seats[st.heroSeat];
+      awayNote.textContent = me.away && st.heroInHand ? 'You are away: your hand is checked or folded for you.' : me.sittingOut ? 'You are sitting out: no cards until you are back.' : 'You are away: your hands are checked or folded for you.';
     }
     if (m === 'spectator') paintSpectator();
     if (m === 'between') {

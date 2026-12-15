@@ -6,7 +6,7 @@
 // in Node tests): estimateFingerprint, styleLabel, nearestBot, effectiveParams, loadCustomBots, saveCustomBots,
 // customSeatCfg, botTraits; and two small widgets used by both (fingerprintEl, pipsEl).
 
-import { BOTS, PARAMS, getBot } from './bridge.js';
+import { BOTS, PARAMS, getBot, customParams } from './bridge.js';
 import { load, save } from './store.js';
 import { el, clear } from './dom.js';
 import { avatarEl } from './avatar.js';
@@ -120,11 +120,14 @@ export function estimateFingerprint(params = {}) {
     WTSD_MODEL.aggr * v('aggr') +
     WTSD_MODEL.bluff * v('bluff');
   const b = Math.min(1, Math.max(0, v('blunder')));
-  const mix = (x, r) => x * (1 - b) + r * b;
-  const vpip = mix(vpip0 * 100, RANDOM_BOT.vpip);
-  const pfr = Math.min(vpip, mix(pfr0 * 100, RANDOM_BOT.pfr));
-  const af = mix(Math.min(12, Math.max(0.05, Math.exp(logAf))), RANDOM_BOT.af);
-  const wtsd = Math.min(95, Math.max(8, mix(wtsd0, RANDOM_BOT.wtsd)));
+  // Skill replaces that share of the decisions with the near-optimal mix: blend toward Solver-lite's measured stats
+  const g = solverStats();
+  const sk = g ? Math.min(1, Math.max(0, v('skill'))) : 0;
+  const mix = (x, r, solver) => (x * (1 - sk) + (solver ?? x) * sk) * (1 - b) + r * b;
+  const vpip = mix(vpip0 * 100, RANDOM_BOT.vpip, g && g.vpip);
+  const pfr = Math.min(vpip, mix(pfr0 * 100, RANDOM_BOT.pfr, g && g.pfr));
+  const af = mix(Math.min(12, Math.max(0.05, Math.exp(logAf))), RANDOM_BOT.af, g && g.af);
+  const wtsd = Math.min(95, Math.max(8, mix(wtsd0, RANDOM_BOT.wtsd, g && g.wtsd)));
   const clampPct = (x) => Math.min(100, Math.max(0, x));
   return {
     vpip,
@@ -141,6 +144,24 @@ export function estimateFingerprint(params = {}) {
 }
 
 const mid = (r) => (Array.isArray(r) && r.length === 2 && Number.isFinite(r[0]) && Number.isFinite(r[1]) ? (r[0] + r[1]) / 2 : null);
+
+/** Mid-points of Solver-lite's catalogue fingerprint (what the Skill dial blends toward), or null. */
+function solverStats() {
+  const d = getBot('gto');
+  const fp = d && d.fingerprint;
+  if (!fp) return null;
+  const out = { vpip: mid(fp.vpip), pfr: mid(fp.pfr), af: mid(fp.af), wtsd: mid(fp.wtsd) };
+  return Object.values(out).every((x) => x !== null) ? out : null;
+}
+
+/**
+ * The values a custom bot will really play with (see customParams): on a near-optimal template, Skill 100% with an
+ * edited play slider counts as Skill 0%.
+ */
+export function playedParams(baseDef, values) {
+  const eff = customParams(baseDef, values);
+  return 'skill' in eff && eff.skill !== values.skill ? { ...values, skill: eff.skill } : { ...values };
+}
 
 /** Plain-language style of a fingerprint (+ notable habits from the params): { label, tags: [...] }. */
 export function styleLabel(fp, params = null) {
@@ -283,8 +304,9 @@ export function paramChanges(cb, max = 3) {
 /** Pseudo catalogue entry for a custom bot (for cards, avatars and the preview). */
 export function customDef(cb) {
   const base = getBot(cb.base);
-  const fp = estimateFingerprint({ ...effectiveParams(base), ...cb.params });
-  const style = styleLabel(fp, { ...effectiveParams(base), ...cb.params });
+  const played = playedParams(base, { ...effectiveParams(base), ...cb.params });
+  const fp = estimateFingerprint(played);
+  const style = styleLabel(fp, played);
   const baseName = base ? base.name : cb.base;
   const changes = paramChanges(cb);
   const r = (x) => Math.round(x);
@@ -524,6 +546,8 @@ export function openBotBuilder({ host, template = null, editing = null, seatLabe
         // PFR can never exceed VPIP
         if (p.key === 'vpip' && 'pfr' in values && values.pfr > values.vpip) values.pfr = values.vpip;
         if (p.key === 'pfr' && 'vpip' in values && values.pfr > values.vpip) values.pfr = values.vpip;
+        // a near-optimal template: moving a play slider drops Skill from 100% to 0% so the sliders take effect
+        if (p.key !== 'skill' && 'skill' in values) values.skill = playedParams(baseDef(), values).skill;
         dirty = true;
         sync();
       };
@@ -598,12 +622,19 @@ export function openBotBuilder({ host, template = null, editing = null, seatLabe
       g.badge.textContent = c ? `${c} changed` : '';
     }
     const def = baseDef();
-    tplNote.textContent =
-      def && def.engine && def.engine !== 'policy'
-        ? `${def.name} has its own special logic; the sliders tune only the parts it shares with the standard bot brain.`
-        : '';
+    const full = playedParams(def, values);
+    const pctSkill = Math.round((full.skill ?? 0) * 100);
+    let note = '';
+    if (def && def.engine === 'advisor') {
+      const edited = Object.keys(values).some((k) => k !== 'skill' && k !== 'blunder' && values[k] !== tpl[k]);
+      if (!edited) note = `${def.name} plays from the coach's near-optimal strategy, not from these sliders. Moving a play slider turns it into a slider-driven bot (Skill drops to 0%).`;
+      else if (values.skill >= 1) note = `Skill 100% would ignore your sliders, so it counts as 0%. Set Skill to 95% or less to blend ${def.name}'s play back in.`;
+      else note = `Skill ${pctSkill}%: that share of its decisions still plays like ${def.name} (with its special logic); your sliders play the rest.`;
+    } else if (def && def.engine && def.engine !== 'policy') {
+      note = `${def.name} has its own special logic; the sliders tune only the parts it shares with the standard bot brain.`;
+    }
+    tplNote.textContent = note;
     tplNote.hidden = !tplNote.textContent;
-    const full = { ...values };
     const fp = estimateFingerprint(full);
     const st = styleLabel(fp, full);
     predStyle.textContent = st.label;

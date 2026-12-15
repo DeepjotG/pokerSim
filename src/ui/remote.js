@@ -796,9 +796,12 @@ export class RemoteController {
       }
     }
     const settled = this.settled;
+    // who sits out or is away changes between two table states (room info): the newest word counts
+    const now = this.info && Array.isArray(this.info.seats) && this.info.started ? this.info.seats : null;
+    const presence = (i) => (now && now[i] ? { sittingOut: !!now[i].sittingOut, away: !!now[i].away, waitingForBB: !!now[i].waitingForBB } : null);
     return {
       ...s,
-      seats: s.seats.map((x) => ({ ...x })),
+      seats: s.seats.map((x, i) => ({ ...x, ...presence(i) })),
       board: s.board.slice(),
       phase: this.phase,
       paused: this.paused,

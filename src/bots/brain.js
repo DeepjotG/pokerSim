@@ -26,7 +26,7 @@
 
 import { advise } from '../strategy/advisor.js';
 import { RNG } from '../core/rng.js';
-import { BOTS, getBot, paramsFor, PARAM_KEYS, DEFAULTS } from './catalog.js';
+import { BOTS, PARAMS, getBot, paramsFor, customParams, PARAM_KEYS, DEFAULTS } from './catalog.js';
 import { decidePolicy, finalize } from './policy.js';
 import { SPECIALS, TRAITS, STATEFUL, randomAction, sampleAdvice } from './special.js';
 import { CALIBRATION } from '../data/bot-calibration.js';
@@ -53,11 +53,7 @@ export function calibrationOf(id) {
 const NN_KEYS = { vpip: 6, pfr: 6, posAware: 1, limp: 1.5, flat: 1, defend: 1, threeBet: 3, foldTo3Bet: 1, iso: 0.5, aggr: 1, bluff: 1.5, cbet: 1, callMargin: 2, sticky: 1, raiseFear: 1 };
 let NN_TABLE = null;
 
-/**
- * Calibration for parameter sets that are not catalogue bots (custom bots, the mirror): the multipliers of the
- * catalogue bot with the nearest parameters (weighted distance on the keys that drive the measured stats).
- */
-export function nearestCalibration(P) {
+function nnTable() {
   if (!NN_TABLE) {
     NN_TABLE = [];
     for (const d of BOTS) {
@@ -65,21 +61,73 @@ export function nearestCalibration(P) {
       NN_TABLE.push({ id: d.id, P: paramsFor(d) });
     }
   }
+  return NN_TABLE;
+}
+
+/** Weighted squared distance between two parameter sets on the keys that drive the measured stats. */
+function paramDistance(A, B) {
+  let d = A.handRank === B.handRank ? 0 : 0.05;
+  for (const [k, w] of Object.entries(NN_KEYS)) {
+    const a = Number(A[k]);
+    const b = Number(B[k]);
+    if (Number.isFinite(a) && Number.isFinite(b)) d += w * (a - b) * (a - b);
+  }
+  return d;
+}
+
+/** The knobs of the catalogue bot with the nearest parameters (kept for tools; bots use smoothCalibration). */
+export function nearestCalibration(P) {
   let best = null;
   let bestD = Infinity;
-  for (const row of NN_TABLE) {
-    let d = row.P.handRank === P.handRank ? 0 : 0.05;
-    for (const [k, w] of Object.entries(NN_KEYS)) {
-      const a = Number(row.P[k]);
-      const b = Number(P[k]);
-      if (Number.isFinite(a) && Number.isFinite(b)) d += w * (a - b) * (a - b);
-    }
+  for (const row of nnTable()) {
+    const d = paramDistance(row.P, P);
     if (d < bestD) {
       bestD = d;
       best = row.id;
     }
   }
   return best ? { ...calibrationOf(best), from: best } : { ...NEUTRAL, from: null };
+}
+
+const C_CAP = 0.08; // the largest call-threshold shift a custom bot may borrow
+const PLAY_KEYS = PARAMS.filter((p) => p.group === 'Postflop' || p.group === 'Calling').map((p) => p.key);
+
+/**
+ * Calibration for parameter sets that are not catalogue bots (custom bots, the mirror): an inverse-distance blend
+ * of the knobs of the `k` nearest catalogue bots, so the knobs move smoothly with the sliders instead of jumping
+ * when the nearest bot changes. The borrowed call shift is capped at +-0.08. With `neutralPostflop` (a postflop or
+ * calling slider was edited, or the mirror copies postflop stats) the postflop knobs are neutral (a = 1, c = 0):
+ * those sliders then mean exactly what they say.
+ */
+export function smoothCalibration(P, { neutralPostflop = false, k = 4 } = {}) {
+  const near = nnTable()
+    .map((row) => ({ id: row.id, d: paramDistance(row.P, P) }))
+    .sort((x, y) => x.d - y.d)
+    .slice(0, Math.max(1, k));
+  if (!near.length) return { ...NEUTRAL, from: null };
+  const acc = { v: 0, p: 0, t: 0, b: 0, a: 0, c: 0 };
+  let W = 0;
+  for (const n of near) {
+    const w = 1 / (n.d + 1e-3);
+    const c = calibrationOf(n.id);
+    W += w;
+    for (const key of ['v', 'p', 't', 'b', 'a']) acc[key] += w * Math.log(Math.max(1e-6, c[key]));
+    acc.c += w * c.c;
+  }
+  const r4 = (x) => Math.round(x * 1e4) / 1e4;
+  const out = { from: near[0].id };
+  for (const key of ['v', 'p', 't', 'b', 'a']) out[key] = r4(Math.exp(acc[key] / W));
+  out.c = r4(Math.max(-C_CAP, Math.min(C_CAP, acc.c / W)));
+  if (neutralPostflop) {
+    out.a = 1;
+    out.c = 0;
+  }
+  return out;
+}
+
+/** True when a postflop or calling slider of `P` differs from the base bot's value. */
+function playEdited(P, baseP) {
+  return PLAY_KEYS.some((key) => P[key] !== baseP[key]);
 }
 
 /** Resolve the bot definition for a seat (catalogue bot or custom bot). */
@@ -89,8 +137,9 @@ export function resolveDef(seatCfg = {}) {
   const base = getBot(custom.base) || getBot(seatCfg.botId) || getBot('abc');
   const params = {};
   for (const [k, v] of Object.entries(custom.params || {})) if (PARAM_KEYS.includes(k)) params[k] = v;
-  const merged = { ...base.params, ...params };
-  const changed = Object.keys(params).some((k) => params[k] !== paramsFor(base)[k]);
+  const merged = customParams(base, params);
+  const basis = paramsFor(base);
+  const changed = PARAM_KEYS.some((k) => k in merged && merged[k] !== basis[k]);
   const name = String(custom.name || seatCfg.name || `${base.name} (custom)`);
   return {
     ...base,
@@ -102,9 +151,11 @@ export function resolveDef(seatCfg = {}) {
     avatar: custom.avatar || base.avatar,
     params: merged,
     // a near-optimal base keeps its engine only while its sliders are untouched; edited, it becomes a parametric
-    // bot whose `skill` slider (1 for these bases) sets how often it still follows the advice
+    // bot whose `skill` slider sets how often it still follows the advice (customParams: 0 once a play slider
+    // moved). That share keeps the base's special logic (its leak, exploit mode or learning).
     engine: base.engine === 'advisor' && changed ? 'policy' : base.engine,
-    special: base.engine === 'advisor' && changed ? undefined : base.special,
+    special: base.special,
+    advisorBase: base.engine === 'advisor',
     summary: `Custom bot based on ${base.name}.`,
   };
 }
@@ -122,7 +173,10 @@ export function createBot(seatCfg = {}, { rng = null, seat = -1, session = null,
   if (P.tilt > 0 && def.special !== 'tilt') mods.push({ name: 'tilt', m: TRAITS.tilt });
   if (P.adapt > 0 && def.engine !== 'advisor' && def.special !== 'adaptive') mods.push({ name: 'adapt', m: TRAITS.adapt });
   let cal;
-  if (def.custom) cal = paramsHash(P) === paramsHash(paramsFor(getBot(def.base))) ? calibrationOf(def.base) : nearestCalibration(P);
+  if (def.custom) {
+    const baseP = paramsFor(getBot(def.base));
+    cal = paramsHash(P) === paramsHash(baseP) ? calibrationOf(def.base) : smoothCalibration(P, { neutralPostflop: playEdited(P, baseP) });
+  }
   else cal = calibrationOf(def.id);
 
   const bot = {
@@ -143,7 +197,7 @@ export function createBot(seatCfg = {}, { rng = null, seat = -1, session = null,
   function policyDecision(view, ctx) {
     let Q = P;
     for (const { m } of mods) if (m.params) Q = m.params(Q, view, bot, ctx) || Q;
-    const c = Q._calId ? calibrationOf(Q._calId) : Q._calGeneric ? nearestCalibration(Q) : bot.cal;
+    const c = Q._calId ? calibrationOf(Q._calId) : Q._calGeneric ? smoothCalibration(Q, { neutralPostflop: true }) : bot.cal;
     return decidePolicy(view, Q, bot.rng, { ctx, cache: bot.cache, cal: c });
   }
 
@@ -179,7 +233,8 @@ export function createBot(seatCfg = {}, { rng = null, seat = -1, session = null,
     if (!d) d = policyDecision(view, ctx);
     if (def.engine !== 'advisor' && P.skill > 0 && bot.rng.chance(P.skill)) {
       try {
-        const a = advisorDecision(view, ctx, { useMods: false });
+        // an edited near-optimal template keeps its special logic (leak, exploit mode, learning) in this share
+        const a = advisorDecision(view, ctx, { useMods: !!def.advisorBase });
         if (a) d = { ...a, reason: `Plays it like Solver-lite: ${a.reason}`, tag: 'skill' };
       } catch (err) {
         bot.lastError = `advisor: ${err && err.message}`;

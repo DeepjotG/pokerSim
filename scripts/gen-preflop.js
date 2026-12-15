@@ -1,12 +1,12 @@
 // Generates src/data/preflop.js: Monte Carlo all-in equity of each of the 169
 // starting-hand classes against 1..5 random opponents.
-// Usage: node scripts/gen-preflop.js [iterationsPerCell]
+// Usage: node scripts/gen-preflop.js [iterationsPerCell=100000]   (the default reproduces the shipped table)
 import { writeFileSync } from 'node:fs';
 import { RANKS, makeCard } from '../src/core/cards.js';
 import { quickEquity } from '../src/core/equity.js';
 import { RNG } from '../src/core/rng.js';
 
-const ITER = Number(process.argv[2] || 60000);
+const ITER = Number(process.argv[2] || 100000);
 const rng = new RNG(20261125);
 const GR = 'AKQJT98765432';
 const out = {};

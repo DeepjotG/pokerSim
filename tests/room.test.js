@@ -455,7 +455,8 @@ class Player {
     this.comeback = false;
     this.bustedAt = null;
     this.gen = 0; // bumped when the player leaves: plans made before no longer apply
-    this.st = { yourTurns: 0, acts: 0, stale: 0, illegal: 0, foreign: 0, timeouts: 0, drops: 0, resumes: 0, resumedWithCards: 0, sitOuts: 0, afterBust: 0, turnsAfterBust: 0 };
+    this.st = { yourTurns: 0, acts: 0, stale: 0, illegal: 0, foreign: 0, timeouts: 0, drops: 0, resumes: 0, resumedWithCards: 0, sitOuts: 0, afterBust: 0, turnsAfterBust: 0, lateAway: 0 };
+    this.received = 0; // messages over every connection of this player (a reconnect starts a new connection log)
     T.players.push(this);
   }
 
@@ -501,6 +502,7 @@ class Player {
   }
 
   onMsg(c, m) {
+    this.received++;
     if (this.bustedAt !== null) this.st.afterBust++;
     switch (m.t) {
       case 'welcome':
@@ -555,8 +557,15 @@ class Player {
   actNow(c, m) {
     const room = this.room;
     const L = m.legal;
-    const roll = this.rng.next();
     const before = snap(room);
+    // A Sit & Go player who says "sit out" is away at once: the room checks or folds the turn they were thinking
+    // about, so the action planned before that arrives late and is refused like any other stale one.
+    if (room.seats[this.seat].away && (!room.turn || room.turn.id !== m.turn)) {
+      this.st.lateAway++;
+      expectStale(c.say({ t: 'act', turn: m.turn, action: { type: 'fold' } }), before, room, `${this.name} acts after going away`);
+      return;
+    }
+    const roll = this.rng.next();
     if (roll < this.P.stale) {
       this.st.stale++;
       const resp = c.say({ t: 'act', turn: this.rng.next() < 0.5 ? m.turn + 1 + this.rng.int(3) : Math.max(0, m.turn - 1 - this.rng.int(3)), action: { type: 'fold' } });
@@ -656,7 +665,8 @@ test('privacy invariants on every message: 300+ cash hands, 3 humans (random, st
   assert.ok((T.checker.tabledSeen.get(-1) || 0) > 0, 'the spectator saw tabled hands');
   assert.ok(T.checker.botStatesSeen > 0, 'the host (coach) received bot states');
   assert.ok(T.checker.ownCardsSeen > 1000);
-  for (const p of [ann, bob, spec]) assert.ok(p.conn.log.length > 1000, `${p.name} kept receiving`);
+  // over all their connections: the monkey reconnects them, and each reconnect starts a new connection log
+  for (const p of [ann, bob, spec]) assert.ok(p.received > 1000, `${p.name} kept receiving (${p.received} messages)`);
   healthy(T);
 });
 
@@ -780,6 +790,80 @@ test('timeouts: auto check/fold, two in a row sit a cash player out (chips reser
   assert.equal(T.room.seats[1].reserved, 0);
   assert.equal(T.room.seats[1].owesBlind, false);
   assert.equal(p1.stack + p1.contributed, reserved);
+  healthy(T);
+});
+
+test('Sit & Go: two timeouts make a player away (hands checked or folded, no turn sent); "I am back" gives the turn back', () => {
+  const T = makeTable({ mode: 'tournament', seats: [HOST, OPEN, bot('callbot'), bot('callbot')], cfg: { startingStack: 1500 }, options: { timer: 15 }, seed: 4 });
+  const host = new Player(T, 'Hana', 1);
+  host.connect(T.room.hostToken);
+  const ann = new Player(T, 'Ann', 2, { stayAway: true });
+  ann.auto = false;
+  ann.connect();
+  run(T, () => ann.seat === 1);
+  host.say({ t: 'start' });
+
+  // the clock runs out twice in a row: away (a Sit & Go has no sitting out: she is still dealt in and pays blinds)
+  for (let k = 1; k <= 2; k++) {
+    run(T, () => ann.conn.all('yourTurn').length >= k);
+    const yt = ann.conn.last('yourTurn');
+    run(T, () => !T.room.turn || T.room.turn.id !== yt.turn);
+  }
+  assert.equal(T.room.seats[1].away, true);
+  assert.equal(T.room.seats[1].sittingOut, false);
+  assert.ok(host.conn.all('toast').some((m) => m.kind === 'warn' && m.text === 'Ann is away'));
+  assert.equal(ann.conn.last('room').info.seats[1].away, true, 'her own client is told (it shows "I am back")');
+
+  // away: her turns are played for her quickly, and she is not asked
+  const acted = () => host.conn.all('action').filter((m) => m.rec.seat === 1).length;
+  const a0 = acted();
+  let t0 = null;
+  run(T, () => {
+    const t = T.room.turn;
+    if (t && t.human && t.seat === 1 && t0 === null) t0 = { id: t.id, at: T.sch.now };
+    return acted() >= a0 + 3;
+  });
+  assert.equal(ann.conn.all('yourTurn').length, 2, 'an away player gets no yourTurn');
+  assert.ok(t0 !== null);
+  assert.equal(T.room.session.game.players[1].inHand || T.room.session.game.players[1].stack > 0, true, 'still in the tournament');
+  const auto = host.conn.all('action').filter((m) => m.rec.seat === 1).slice(a0);
+  assert.ok(auto.every((m) => m.rec.action.type === 'check' || m.rec.action.type === 'fold'), 'only checks and folds for an away player');
+
+  // back between her turns: the next turn is hers again, with the full clock
+  ann.say({ t: 'sitOut', on: false });
+  assert.equal(T.room.seats[1].away, false);
+  assert.equal(host.conn.last('room').info.seats[1].away, false);
+  run(T, () => ann.conn.all('yourTurn').length >= 3);
+  let yt = ann.conn.last('yourTurn');
+  assert.equal(yt.timeLeft, 15_000);
+  let resp = ann.say({ t: 'act', turn: yt.turn, action: { type: yt.legal.toCall > 0 ? 'call' : 'check' } });
+  assert.ok(resp.some((m) => m.t === 'action' && m.rec.seat === 1 && m.human === true), 'she plays her own hand again');
+
+  // away while it is her own turn (a raw client: the app offers this only as "I am back"): the turn is played for
+  // her after AWAY_MS, and the action she had planned is refused as stale and changes nothing
+  run(T, () => ann.conn.all('yourTurn').length >= 4);
+  yt = ann.conn.last('yourTurn');
+  ann.say({ t: 'sitOut', on: true });
+  assert.equal(T.room.seats[1].away, true);
+  const at = T.sch.now;
+  run(T, () => !T.room.turn || T.room.turn.id !== yt.turn);
+  assert.equal(T.sch.now - at, TIMING.AWAY_MS, 'played for her after the away delay');
+  expectStale(ann.say({ t: 'act', turn: yt.turn, action: { type: 'fold' } }), snap(T.room), T.room, 'the action planned before going away');
+
+  // back exactly while the room is about to play her turn: the same turn comes back to her
+  run(T, () => T.room.turn && T.room.turn.human && T.room.turn.seat === 1);
+  const pending = T.room.turn.id;
+  const n = ann.conn.all('yourTurn').length;
+  const backAt = T.sch.now;
+  resp = ann.say({ t: 'sitOut', on: false });
+  assert.equal(ann.conn.all('yourTurn').length, n + 1, 'the turn is sent to her');
+  assert.equal(ann.conn.last('yourTurn').turn, pending, 'the same turn');
+  T.sch.advance(5 * TIMING.AWAY_MS);
+  healthy(T);
+  assert.equal(T.sch.now - backAt, 5 * TIMING.AWAY_MS);
+  assert.equal(T.room.turn && T.room.turn.id, pending, 'and the away timer no longer plays it for her');
+  resp = ann.say({ t: 'act', turn: pending, action: { type: ann.conn.last('yourTurn').legal.toCall > 0 ? 'call' : 'check' } });
+  assert.ok(resp.some((m) => m.t === 'action' && m.rec.seat === 1 && m.human === true));
   healthy(T);
 });
 

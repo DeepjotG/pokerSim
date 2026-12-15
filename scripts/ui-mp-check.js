@@ -284,6 +284,114 @@ async function main() {
       }
     });
 
+    await step('Ann sits out, then comes back with the dock button', async () => {
+      const mine = (page, key) => page.evaluate((k) => {
+        const c = window.pokerApp.controller;
+        return !!(c.info && c.you.seat >= 0 && c.info.seats[c.you.seat][k]);
+      }, key);
+      const playOn = async (until, ms, what) => {
+        const deadline = Date.now() + ms;
+        let k = 0;
+        while (!(await until())) {
+          check(Date.now() < deadline, what);
+          for (const p of [host, ann, bob]) await actIfTurn(p, k++);
+          await host.waitForTimeout(120);
+        }
+      };
+      await ann.click('#btn-menu');
+      check((await ann.textContent('#app-menu [data-id="sitout"] .mi-label')) === 'Sit out', 'the menu offers Sit out');
+      await ann.click('#app-menu [data-id="sitout"]');
+      await ann.waitForFunction(() => {
+        const c = window.pokerApp.controller;
+        return c.info.seats[c.you.seat].sittingOut;
+      }, null, { timeout: 5000 });
+      // she still plays the hand she is in; after it the dock says where she stands and offers the way back
+      await playOn(() => ann.locator('#im-back').isVisible(), 60_000, 'no "I’m back" button in the dock within 60 s');
+      const note = await ann.textContent('.away-row .dock-status');
+      check(/sitting out/i.test(note), `dock note: ${note}`);
+      await shot(ann, 'ann-sitting-out');
+      const hn = await host.evaluate(() => window.pokerApp.controller.tableState().handNumber);
+      await playOn(async () => (await host.evaluate(() => window.pokerApp.controller.tableState().handNumber)) > hn, 60_000, 'the table stopped while Ann sat out');
+      check(await ann.locator('#im-back').isVisible(), 'the button stays while she sits out');
+      check(!(await ann.evaluate(() => window.pokerApp.controller.tableState().heroInHand)), 'dealt in while sitting out');
+      await ann.waitForTimeout(360);
+      await ann.click('#im-back');
+      await ann.waitForFunction(() => {
+        const c = window.pokerApp.controller;
+        return !c.info.seats[c.you.seat].sittingOut;
+      }, null, { timeout: 5000 });
+      await ann.waitForSelector('#im-back', { state: 'hidden', timeout: 3000 });
+      check(!(await mine(ann, 'away')), 'still away after "I’m back"');
+      // dealt in again (after the big blind reaches her, if she missed it)
+      await playOn(() => ann.evaluate(() => {
+        const s = window.pokerApp.controller.tableState();
+        return !!(s && s.seats[s.heroSeat] && s.seats[s.heroSeat].inHand);
+      }), 90_000, 'Ann was not dealt in again within 90 s');
+      return `note "${note}"`;
+    });
+
+    await step('Sit & Go: an away player gets "I’m back" in the dock and the menu, and plays again', async () => {
+      const kim = await newPlayer(browser, { tag: 'kim', width: 1100, height: 760, theme: 'light', guest: false });
+      try {
+        await kim.goto(`${BASE}/`);
+        await kim.waitForSelector('.lb-sec-friends');
+        await kim.click('[data-mode="sng"]');
+        await kim.click('.lb-seg-size [data-value="4"]');
+        await kim.click('.lb-host-wrap > summary');
+        await kim.fill('#mp-host-name', 'Kim');
+        await kim.click('.lb-sec-friends [aria-label="Seats for friends"] .lb-seg-opt[data-value="1"]');
+        await kim.click('.lb-sec-friends [aria-label="Action timer"] .lb-seg-opt[data-value="15"]');
+        await kim.click('.lb-sec-friends [aria-label="Bot speed"] .lb-seg-opt[data-value="fast"]');
+        await kim.click('#mp-create');
+        await kim.waitForURL(/\?room=[A-Z0-9]{6}$/, { timeout: 8000 });
+        await kim.waitForSelector('#mp-wait:not([hidden])');
+        await kim.click('#mp-start');
+        // nobody took the friend's seat: the app asks before it starts without it
+        await kim.click('.modal button:has-text("Start now")', { timeout: 5000 });
+        await kim.waitForFunction(() => window.pokerApp.controller.tableState() !== null, null, { timeout: 10000 });
+        check((await kim.evaluate(() => window.pokerApp.controller.info.mode)) === 'tournament', 'not a Sit & Go');
+        await kim.click('#btn-menu');
+        check(await kim.locator('#app-menu [data-id="sitout"]').isHidden(), 'a Sit & Go offers no "Sit out"');
+        await kim.keyboard.press('Escape');
+        // what the room does after two timeouts in a row: the player is away, her hands are checked or folded
+        await kim.evaluate(() => window.pokerApp.controller.sitOut(true));
+        await kim.waitForFunction(() => {
+          const c = window.pokerApp.controller;
+          return c.info.seats[c.you.seat].away;
+        }, null, { timeout: 5000 });
+        await kim.waitForSelector('#im-back', { state: 'visible', timeout: 5000 });
+        const note = await kim.textContent('.away-row .dock-status');
+        check(/You are away/.test(note), `dock note: ${note}`);
+        await kim.click('#btn-menu');
+        check(await kim.locator('#app-menu [data-id="sitout"]').isVisible(), 'the menu has no way back');
+        check((await kim.textContent('#app-menu [data-id="sitout"] .mi-label')) === 'I’m back', 'menu label');
+        await kim.keyboard.press('Escape');
+        await shot(kim, 'kim-away');
+        // the game goes on without her pressing anything
+        const hn = await kim.evaluate(() => window.pokerApp.controller.tableState().handNumber);
+        await kim.waitForFunction((n) => window.pokerApp.controller.tableState().handNumber > n, hn, { timeout: 60_000 });
+        check((await kim.evaluate(() => window.pokerApp.controller.phase)) !== 'hero', 'an away player was asked to act');
+        await kim.waitForTimeout(360);
+        await kim.click('#im-back');
+        await kim.waitForFunction(() => {
+          const c = window.pokerApp.controller;
+          return !c.info.seats[c.you.seat].away;
+        }, null, { timeout: 5000 });
+        await kim.waitForSelector('#im-back', { state: 'hidden', timeout: 3000 });
+        // her own turn comes back to her, and the dock button plays it
+        const deadline = Date.now() + 60_000;
+        let acted = false;
+        while (!acted) {
+          check(Date.now() < deadline, 'no turn for Kim within 60 s of coming back');
+          acted = await actIfTurn(kim, 0);
+          await kim.waitForTimeout(120);
+        }
+        return `note "${note}"`;
+      } finally {
+        await kim.context().close().catch(() => {});
+      }
+    });
+
     await step('Bob leaves the table', async () => {
       await bob.click('#btn-menu');
       await bob.click('#app-menu [data-id="leave"]');

@@ -374,6 +374,40 @@ test('continueWithoutHero: a busted hero can watch the rest without touching the
   assert.equal(s.places.length, 4);
 });
 
+test('BOTS-8 cash: a short buy-in seat that grows past its cap cashes out and sits back down short', () => {
+  const s = new Session(
+    { mode: 'cash', seats: [{ name: 'Short', stack: 40, maxStack: 100 }, { name: 'Deep' }, { name: 'Deep 2' }], startingStack: 200, smallBlind: 1, bigBlind: 2, seed: 8 },
+    { botFactory: () => ({ decide: (v) => (v.legal.canRaise ? { type: 'allin' } : { type: 'call' }) }) },
+  );
+  const restacks = [];
+  let maxStart = 0;
+  for (let h = 0; h < 120; h++) {
+    s.startHand();
+    restacks.push(...s.game.hand.events.filter((e) => e.type === 'restack'));
+    maxStart = Math.max(maxStart, s.game.players[0].startStack);
+    s.runBots();
+  }
+  assert.ok(restacks.length > 0, 'it doubled up past 100 at least once');
+  assert.ok(restacks.every((e) => e.player === 0 && e.amount === 40 && e.cashedOut > 60), JSON.stringify(restacks));
+  assert.ok(maxStart <= 100, `it started a hand with ${maxStart}`);
+  // chips: stacks + cash-outs = buy-ins + rebuys
+  const g = s.game;
+  const bought = 40 + 400 + g.players.reduce((a, p) => a + p.rebuys * (p.buyIn || 200), 0);
+  assert.equal(g.totalChips() + g.players.reduce((a, p) => a + p.cashedOut, 0), bought);
+});
+
+test('BOTS-8 lobby: short-stack bots sit short and stay short; their shove habit is for short stacks only', async () => {
+  const { buildGame } = await import('../src/ui/lobby.js');
+  const refs = ['shortstack', 'limp-shover', 'abc', 'tag', 'nit'];
+  const g = buildGame({ mode: 'cash', size: 6, stacks: 'rebuy', depth: 100, preset: 'custom', seats: refs.map((ref) => ({ ref, pinned: true })) }, { customBots: [] });
+  const seats = g.session.seats.filter((x) => x.botId === 'shortstack' || x.botId === 'limp-shover');
+  assert.equal(seats.length, 2, JSON.stringify(g.session.seats));
+  for (const st of seats) assert.ok(st.stack > 0 && st.maxStack === Math.round(2.5 * st.stack), JSON.stringify(st));
+  const { paramsFor, getBot } = await import('../src/bots/catalog.js');
+  assert.equal(paramsFor(getBot('shortstack'))._jamMaxBB, 50);
+  assert.equal(paramsFor(getBot('abc'))._jamMaxBB, undefined);
+});
+
 test('cash: a seat with its own stack also rebuys for that amount', () => {
   const s = new Session(
     { mode: 'cash', seats: [{ name: 'Short', stack: 40 }, { name: 'Deep' }, { name: 'Deep 2' }], startingStack: 200, smallBlind: 1, bigBlind: 2, seed: 8 },

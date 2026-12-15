@@ -334,7 +334,11 @@ export function buildGame(rawSetup, { customBots = loadCustomBots() } = {}) {
     const seat = { name: unique(own(i) || (hidden ? neutral[i % neutral.length] : def.short || def.name)), botId: def.id };
     // bots that buy in short (e.g. a short-stack specialist) sit with their own stack in cash games
     const buyIn = Number(def.buyInBB ?? (def.params && def.params.buyInBB));
-    if (cashLike && Number.isFinite(buyIn) && buyIn > 0 && buyIn < depth) seat.stack = Math.round(buyIn * stakes.bb);
+    // ... and stay short: past 2.5x the buy-in they cash out and sit back down short (with auto-rebuy)
+    if (cashLike && Number.isFinite(buyIn) && buyIn > 0 && buyIn < depth) {
+      seat.stack = Math.round(buyIn * stakes.bb);
+      seat.maxStack = Math.round(2.5 * buyIn * stakes.bb);
+    }
     return seat;
   });
   const seats = hero ? [{ name: 'You', human: true }, ...botSeats] : botSeats;

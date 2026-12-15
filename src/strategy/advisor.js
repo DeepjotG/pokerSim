@@ -71,7 +71,7 @@
 //   advise(view, ctx = {}) -> Advice. It never throws. On a view where it is not view.seat's turn, the mix is empty.
 //     ctx = { tracker?: Tracker (tendencies(seat)), history?: public hand records, mode: 'balanced'|'exploit',
 //             lambda: exploit strength 0..1 (default 0.7), detail: 'fast'|'full' (default 'fast'),
-//             icm?: { payouts }, rng? (ignored), timeBudgetMs?, level?, seat? }
+//             icm?: { payouts }, jamFoldBB? (push/fold drill depth), rng? (ignored), timeBudgetMs?, level?, seat? }
 //   Advice fields:
 //     source ('NASH_HU'|'JAMFOLD_APPROX'|'CHART'|'HEURISTIC'|'RIVER_SOLVER'|'EXPLOIT'), baseSource
 //     spot { street, kind, role?, line?, label, heroPos, villains [{seat, pos, name}], potType, playersInHand, ip,
@@ -110,7 +110,7 @@ import { N_COMBOS, COMBO_A, COMBO_B, CLASS_OF, CLASS_COMBOS, comboIndex, grid169
 import { buildStreetTable, ensureCombos, liveCombos, sweep, sweepMulti, hashString, boardKey, stableHandKey } from './streettable.js';
 import { RangeTracker } from './rangemodel.js';
 import { postflopMix, streetContext, postflopOrder } from './postflop.js';
-import { profileSeat, postflopExploit, preflopExploit, blendRanges, bestResponseBlend, credibility, EXPLOIT } from './exploit.js';
+import { profileSeat, postflopExploit, preflopExploit, blendRanges, bestResponseBlend, lossCutShare, credibility, EXPLOIT } from './exploit.js';
 import { dealtCount } from './baselines.js';
 
 // ------------------------------------------------------------------------------------------------ constants
@@ -432,6 +432,8 @@ function options(ctx) {
     tracker: ctx.tracker && typeof ctx.tracker === 'object' ? ctx.tracker : null,
     history: Array.isArray(ctx.history) ? ctx.history : null,
     icm: ctx.icm && Array.isArray(ctx.icm.payouts) ? ctx.icm : null,
+    // a push/fold drill: jam-or-fold is the game up to this depth (the drill's own Nash verdicts)
+    jamFoldBB: fin(ctx.jamFoldBB) && ctx.jamFoldBB > 0 ? Math.min(25, ctx.jamFoldBB) : 0,
     timeBudgetMs: fin(ctx.timeBudgetMs) ? ctx.timeBudgetMs : 25,
   };
 }
@@ -783,7 +785,7 @@ function preflopCore(view, S, o, hc, rng) {
   const exploitMode = o.mode === 'exploit' && o.lambda > 0 && !!o.tracker;
   // S1's detail 'full' only adds pushFold.flipStackBB (a bisection of up to 6 jam/fold solves, 35-240 ms cold):
   // too slow for the coach's latency budget, so the advice never asks for it
-  const pm = preflopMix(view, { detail: 'fast' });
+  const pm = preflopMix(view, { detail: 'fast', jamFoldBB: o.jamFoldBB });
   const spot = pm.spot;
   const pushFoldSpot = !!pm.pushFold && (pm.source === 'NASH_HU' || pm.source === 'JAMFOLD_APPROX');
   // calling is part of the jam/fold game only against an all-in (or when the call commits the whole stack)
@@ -1063,6 +1065,10 @@ function postflopCore(view, S, o, hc, rng) {
     return baseList;
   };
   if (full || !exploitActive) baseline();
+  if (full && pmB && pmB.source === 'HEURISTIC') {
+    const bandCore = { street: view.street, baseSource: pmB.source, source: pmB.source, realization: pmB.details && pmB.details.hand && fin(pmB.details.hand.realization) ? pmB.details.hand.realization : 1, solver: null };
+    if (trimLosingAggression(baseList, S, bandCore)) warnings.push('Part of the range bet moved to the passive play: for this hand the estimate prices that bet clearly below checking or folding');
+  }
   let final = baseList;
   let pmF = pmB;
   let source = pmB ? pmB.source : 'HEURISTIC';
@@ -1078,7 +1084,7 @@ function postflopCore(view, S, o, hc, rng) {
     // The best response chooses among the policy's own candidates (its sizes plus check/call/fold), so the exploit
     // bot ('fast') and the coach ('full', which prices extra sizes) recommend the same mix.
     const cands = xList.filter((a) => !a.alt);
-    const blended = bestResponseBlend(cands, { pot: S.pot, w: o.lambda * ex.strength * EXPLOIT.brShare, equity: eq, required: S.required, baselineAggr });
+    const blended = bestResponseBlend(cands, { pot: S.pot, w: o.lambda * ex.strength * EXPLOIT.brShare, equity: eq, required: S.required, baselineAggr, cutLosing: lossCutShare(ex.strength) });
     const exList = mergeTiny([...blended, ...xList.filter((a) => a.alt)]);
     // baselineActions is null when a 'fast' decision never needed the baseline mix
     exploit = { actions: exList, baselineActions: baseList, lambda: o.lambda, strength: ex.strength, notes: ex.notes };
@@ -1491,6 +1497,17 @@ function pickBestEV(actions) {
   return withEv.reduce((b, a) => (a.ev > b.ev + 1e-9 || (Math.abs(a.ev - b.ev) <= 1e-9 && a.freq > b.freq) ? a : b), withEv[0]);
 }
 
+/**
+ * Confidence of a chart answer (COACH-9): the one-step preflop EV estimate is not what the chart is built from (it
+ * disagrees with the opening charts both ways), so a pure chart play (>= 90% one kind of action) is 'high' and a
+ * mixed one 'medium', whatever the estimate says.
+ */
+function chartConfidence(actions) {
+  const by = new Map();
+  for (const a of actions) if (a.freq > 0) by.set(family(a.type), (by.get(family(a.type)) || 0) + a.freq);
+  return Math.max(0, ...by.values()) >= 0.9 ? 'high' : 'medium';
+}
+
 /** 'high' if the best EV beats the best other kind of action by > 3% pot and > 2 SE; 'low' within 1% or thin data. */
 function confidenceOf(actions, S, thin) {
   if (thin) return 'low';
@@ -1594,6 +1611,36 @@ function icmNumbers(view, S, o) {
   }
 }
 
+/**
+ * COACH-4: the balanced postflop heuristic picks one bet size for its whole betting range and hands it to bluffs and
+ * medium hands too, so a single hand can get a bet (a 150% overbet with ten-high, an 86% jam with five-high) that the
+ * coach's own one-step estimate prices far below checking or folding. A bet or raise that loses more than
+ * max(10% of the pot, 2x its EV band) against the best passive play gives up part of its frequency to that play (all
+ * of it once the loss reaches 30% of the pot more), so the mix keeps the near-break-even bluffs a balanced range needs
+ * and drops the clear losers. Charts, push/fold solutions, the river solver and the exploit lens (its own cut) are
+ * left alone, and so are the bots (detail 'fast'). Mutates `actions`; returns true if it moved any.
+ */
+function trimLosingAggression(actions, S, bandCore) {
+  const pot = Math.max(S.pot, S.bb);
+  const passives = actions.filter((a) => !AGGR.has(a.type) && fin(a.ev));
+  if (!passives.length) return false;
+  const best = passives.reduce((b, a) => (a.ev > b.ev ? a : b));
+  let moved = false;
+  for (const a of actions) {
+    if (!AGGR.has(a.type) || !(a.freq > 0) || !fin(a.ev)) continue;
+    const b = evBand(a, bandCore, S);
+    const band = b ? (b[1] - b[0]) / 2 : 0;
+    const margin = Math.max(0.1, (2 * band) / pot);
+    const loss = (best.ev - a.ev) / pot;
+    if (!(loss > margin)) continue;
+    const k = clamp((loss - margin) / 0.2, 0, 1);
+    best.freq += k * a.freq;
+    a.freq *= 1 - k;
+    moved = true;
+  }
+  return moved;
+}
+
 function assemble(view, S, o, core) {
   const actions = finishActions(core.actions, core, S);
   const warnings = core.warnings.slice();
@@ -1656,7 +1703,7 @@ function assemble(view, S, o, core) {
     actions,
     recommended,
     bestEV,
-    confidence: conflict ? 'low' : confidenceOf(actions, S, thin),
+    confidence: core.source === 'CHART' ? chartConfidence(actions) : conflict ? 'low' : confidenceOf(actions, S, thin),
     keyNumbers: kn,
     reasons: reasons.slice(0, 7),
     warnings,

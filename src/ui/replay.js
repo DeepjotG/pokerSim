@@ -136,7 +136,8 @@ export function replayStates(record, { heroSeat = -1, showAll = false, mode = 'c
     const e = ev[i];
     switch (e.type) {
       case 'rebuy':
-        break; // startStacks already include the rebuy
+      case 'restack':
+        break; // startStacks already include the rebuy (or the short re-seat)
       case 'post': {
         // all consecutive posts make one frame
         let j = i;

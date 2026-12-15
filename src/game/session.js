@@ -131,6 +131,8 @@ export class Session {
         const p = this.game.players[i];
         p.stack = Math.round(st.stack);
         p.buyIn = p.stack;
+        // a short buy-in seat may cap its depth: above maxStack it cashes out and sits back down short (auto-rebuy)
+        if (Number.isFinite(st.maxStack) && st.maxStack > p.buyIn) p.maxStack = Math.round(st.maxStack);
       }
     });
     this.initialStacks = this.game.players.map((p) => p.stack);

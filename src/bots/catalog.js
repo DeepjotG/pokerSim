@@ -7,11 +7,12 @@
 //   DEFAULTS        { key: default } for every PARAMS entry.
 //   BOTS            the catalogue (bots-design.md + the lead's addenda): { id, name, short (<= 10 chars), avatar
 //                   (one emoji, decorative), tier, difficulty 1-5, style, summary, howToBeat, engine
-//                   ('policy' | 'advisor' | 'special'), special? (module name in src/bots/special.js), params
-//                   (overrides of DEFAULTS), fingerprint { vpip, pfr, af, wtsd: [lo, hi] | null, ...extra } }.
+//                   ('policy' | 'advisor' | 'special'), special? (module name in src/bots/special.js), callRule?
+//                   ('price' | 'pairs': a hard calling rule, see policy.js), params (overrides of DEFAULTS),
+//                   fingerprint { vpip, pfr, af, wtsd: [lo, hi] | null, ...extra } }.
 //   BOT_GROUPS      lobby picker groups { id, label, tiers? | ids? } (every bot is in at least one group).
 //   TABLE_PRESETS   { id, name, description, bots: [ids...] } (cycled over the bot seats).
-//   getBot(id), describeParams(params), paramsFor(def), PARAM_KEYS.
+//   getBot(id), describeParams(params), paramsFor(def), customParams(base, edits), PARAM_KEYS.
 //
 // FINGERPRINTS are MEASURED, not wished for: every range below was checked with scripts/calibrate-bots.js on the
 // standard test table (STT: 6-max, 100bb constant stacks, the bot in seat 0 vs ABC, ABC, TAG, fish and nit)
@@ -215,7 +216,7 @@ export const BOTS = [
     difficulty: 4,
     style: '3-bet or fold',
     engine: 'policy',
-    summary: 'Aggressive regular that 3-bets or folds, and squeezes whenever there is a raise and a caller.',
+    summary: 'Aggressive regular that 3-bets or folds against an open (it rarely flat-calls) and also squeezes raise-and-call pots.',
     howToBeat: '4-bet it lighter (A5s, KQs), flat its 3-bets in position with strong hands, and raise its small c-bets.',
     params: { vpip: 0.25, pfr: 0.22, threeBet: 0.15, flat: 0.1, polar: 0.8, foldTo3Bet: 0.5, cbet: 0.75, barrel: 0.35, bluff: 0.15, iso: 0.7 },
     fingerprint: fp([22, 28], [19, 25], [2.5, 4.0], [24, 32], { threeBet: [12, 17] }),
@@ -278,7 +279,7 @@ export const BOTS = [
     engine: 'advisor',
     special: 'leak',
     leak: 'turnOverfold',
-    summary: 'Solver-lite with exactly one leak: facing a turn bet it folds about twice as often as it should.',
+    summary: 'Solver-lite with exactly one leak: facing a turn bet it folds far too often (about 1.7x as often as it should) and continues only with strong hands.',
     howToBeat: 'Leak: over-folds to turn bets. Exploit: barrel the turn with your air and draws after it calls the flop.',
     params: { ...SOLVER_LIKE },
     // measured (STT, 5000 hands): VPIP 24.2, PFR 19.4, AF 1.62, WTSD 36.6 (Solver-lite: 40.9), FtB 43.8 (39.2)
@@ -501,8 +502,9 @@ export const BOTS = [
     engine: 'policy',
     summary: 'Calls exactly when its equity against RANDOM hands beats the price and never considers what you might hold.',
     howToBeat: 'Equity against random hands overrates its one-pair hands against your real betting range: value-bet bigger and skip bluffs, because it calls on price.',
+    callRule: 'price',
     params: { vpip: 0.21, pfr: 0.14, rangeModel: 0, callMargin: 0, bluff: 0.08, aggr: 0.65, sizeTell: 0.3 },
-    fingerprint: fp([18, 24], [12, 17], [1.2, 2.2], [32, 45]),
+    fingerprint: fp([18, 24], [12, 17], [1.2, 2.2], [44, 60]),
   },
   {
     id: 'nitreg',
@@ -600,7 +602,7 @@ export const BOTS = [
     difficulty: 2,
     style: 'Never bluffs',
     engine: 'policy',
-    summary: 'Bets only with real hands: when it bets big, it has it.',
+    summary: 'Bets only with real hands or the odd strong draw, never as a pure bluff: when it bets big, it has it.',
     howToBeat: 'Fold to its river bets without a strong hand, and bluff it when it checks twice.',
     params: { vpip: 0.22, pfr: 0.14, bluff: 0, semiBluff: 0.1, threeBet: 0.03, polar: 0, valueThresh: 0.75, aggr: 0.9, sizeTell: 0.4, cbet: 0.1, barrel: 0 },
     fingerprint: fp([19, 26], [11, 16], [1.0, 2.0], [28, 38]),
@@ -614,7 +616,7 @@ export const BOTS = [
     difficulty: 3,
     style: 'Polarized',
     engine: 'policy',
-    summary: 'Bets huge or not at all: overbets with the nuts and with air, and checks its medium hands.',
+    summary: 'Bets huge or not at all: overbets with the nuts and with air, and checks most of its medium hands.',
     howToBeat: 'Call its overbets only with strong bluff-catchers (the defence needed against an overbet is small), and bet into its medium-strength checks.',
     params: { vpip: 0.26, pfr: 0.2, polar: 1, betSize: 1.3, overbet: 0.6, bluff: 0.2, valueThresh: 0.7, aggr: 0.85 },
     fingerprint: fp([23, 30], [17, 23], [2.5, 4.5], [24, 32], { meanBetPot: [110, 400] }),
@@ -674,8 +676,9 @@ export const BOTS = [
     engine: 'policy',
     summary: 'Calls everything, rarely raises, and never folds a pair.',
     howToBeat: 'Value-bet thin and big with any decent hand, and never bluff it.',
+    callRule: 'pairs',
     params: { vpip: 0.52, pfr: 0.05, limp: 0.6, flat: 1, rangeModel: 0, callMargin: -0.25, sticky: 0.85, drawChase: 0.7, aggr: 0.2, bluff: 0.02, raiseFear: 0, iso: 0.2, cbet: 0.2, semiBluff: 0.1 },
-    fingerprint: fp([45, 58], [3, 8], [0.2, 0.6], [42, 58], { ftb: [25, 42] }),
+    fingerprint: fp([45, 58], [3, 8], [0.2, 0.6], [72, 92], { ftb: [0, 8] }),
   },
   {
     id: 'fish',
@@ -826,7 +829,7 @@ export const BOTS = [
     difficulty: 1,
     style: 'Draw chaser',
     engine: 'policy',
-    summary: 'Chases every flush and straight draw at any price and loves suited cards.',
+    summary: 'Chases flush and straight draws at almost any price and loves suited cards.',
     howToBeat: 'Bet big on draw-heavy boards to charge it, and slow down when the flush arrives.',
     params: { vpip: 0.4, pfr: 0.09, handRank: 'playability', limp: 0.5, drawChase: 1, semiBluff: 0.1, aggr: 0.5, callMargin: 0.05 },
     fingerprint: fp([35, 45], [6, 12], [0.8, 1.6], [28, 38]),
@@ -854,7 +857,7 @@ export const BOTS = [
     difficulty: 1,
     style: 'Telegraphs',
     engine: 'policy',
-    summary: 'Telegraphs its hand: tiny bets with draws, pot-size bets with monsters, checks when weak.',
+    summary: 'Telegraphs its hand: its bet size follows its strength, small when weak and pot-size with monsters.',
     howToBeat: 'Read its sizes: fold to its big bets, raise its small ones.',
     params: { vpip: 0.35, pfr: 0.08, limp: 0.7, openSize: 5, rangeModel: 0, sizeTell: 1, tells: 1, bluff: 0.03, raiseFear: 0.6, callMargin: -0.04, iso: 0.2 },
     fingerprint: fp([30, 40], [5, 11], [0.8, 1.6], [33, 45], { sizeStrengthCorr: [0.6, 1] }),
@@ -896,7 +899,7 @@ export const BOTS = [
     difficulty: 1,
     style: 'Jammer',
     engine: 'policy',
-    summary: 'Shoves 100bb before the flop with any pair or big ace, looking for a coin flip.',
+    summary: 'Shoves 100bb before the flop with about half its pairs and big aces, plus plenty of weaker hands, looking for a coin flip.',
     howToBeat: 'Call its jams only with hands that crush its range (TT+, AK, AQs); the overlay shows the call\'s EV.',
     params: { vpip: 0.2, pfr: 0.14, jam: 0.85, limp: 0.3, flat: 0.15, raiseFear: 0 },
     fingerprint: fp([16, 24], [11, 18], [1.5, 3.5], [30, 50], { allInRaiseShare: [70, 100] }),
@@ -927,7 +930,7 @@ export const BOTS = [
     engine: 'special',
     special: 'limpShover',
     buyInBB: 30, // cash games: sits (and rebuys) with 30bb, the depth its limp-shove plan is built for
-    summary: 'Limps a wide range and shoves all-in over any raise; when short it calls and then jams the flop (stop-and-go).',
+    summary: 'Limps a wide range and shoves all-in over any raise when 30bb or shorter (deeper, only its premiums); when short it sometimes calls and then jams the flop (stop-and-go).',
     howToBeat: 'Isolate its limps only with hands that can call a shove (TT+, AJ+), and check behind with the rest.',
     params: { vpip: 0.3, pfr: 0.06, limp: 0.95, iso: 0.1, trap: 0.3, threeBet: 0.02, raiseFear: 0, aggr: 0.6, pushFoldBB: 15 },
     fingerprint: fp([24, 36], [4, 14], [1.0, 3.5], [30, 55], { depthBB: 30, limpShare: [55, 100] }),
@@ -1052,8 +1055,35 @@ export function getBot(id) {
 }
 
 /** DEFAULTS overridden by a catalogue entry's params (and optional extra overrides). */
+const BRAIN_KEYS = new Set(PARAMS.filter((p) => p.group === 'Brain').map((p) => p.key));
+const SLIDER_STEP = Object.fromEntries(PARAMS.map((p) => [p.key, p.step > 0 ? p.step : 0.01]));
+
+/**
+ * The parameter overrides a custom bot really plays with: the template's own values under the edited sliders.
+ * A near-optimal template copies the coach's strategy on every decision (skill 1), which would make every other
+ * slider do nothing. So when such a template has an edited play slider and Skill is still 1, Skill becomes 0: a
+ * parametric bot that uses the sliders (raise Skill below 1 to blend the near-optimal play back in).
+ */
+export function customParams(base, edits = null) {
+  const basis = paramsFor(base);
+  const merged = { ...((base && base.params) || {}) };
+  for (const [k, v] of Object.entries(edits || {})) {
+    if (!PARAM_KEYS.includes(k)) continue;
+    // the builder snaps every slider to its step: a value within half a step of the template's is not an edit
+    if (typeof v === 'number' && typeof basis[k] === 'number' && Math.abs(v - basis[k]) < SLIDER_STEP[k] / 2 + 1e-9) continue;
+    merged[k] = v;
+  }
+  const full = { ...basis, ...merged };
+  const shaped = PARAM_KEYS.some((k) => !BRAIN_KEYS.has(k) && full[k] !== basis[k]);
+  if (base && base.engine === 'advisor' && shaped && full.skill >= 1) merged.skill = 0;
+  return merged;
+}
+
 export function paramsFor(def, extra = null) {
-  return { ...DEFAULTS, ...((def && def.params) || {}), ...(extra || {}) };
+  const rule = def && def.callRule ? { callRule: def.callRule } : null; // a hard calling rule (see policy.js)
+  // a short buy-in specialist keeps its preflop all-in habit for short stacks (up to 1.25x its buy-in)
+  const depth = def && def.buyInBB > 0 ? { _jamMaxBB: Math.round(def.buyInBB * 1.25) } : null;
+  return { ...DEFAULTS, ...((def && def.params) || {}), ...(rule || {}), ...(depth || {}), ...(extra || {}) };
 }
 
 const SHORT_NAMES = {
@@ -1143,8 +1173,13 @@ export const CATALOGUE_NOTES = [
   },
   {
     ids: ['station'],
-    change: 'Fold to bet 10-25 -> 25-42 (WTSD 42-58 kept).',
-    why: 'It measures FtB 32-35 with WTSD 52. Calling enough to fold only 10-25% of the time pushes WTSD to 60-78 (knob scan), outside its WTSD range, which is the headline station stat.',
+    change: 'Fold to bet 10-25 -> 0-8 and WTSD 42-58 -> 72-92.',
+    why: 'Its card says it calls everything and never folds a pair. The earlier ranges (FtB 25-42, WTSD 42-58) were only reachable with a calibration shift that made it fold pairs. With the shift capped at 0 and the never-fold-a-pair rule it measures FtB 1.9 and WTSD 82.4 (STT, 20000 hands).',
+  },
+  {
+    ids: ['math'],
+    change: 'WTSD 32-45 -> 44-60.',
+    why: 'It calls exactly when its equity against random hands reaches the price, with no calibration shift. Random-hand equity is high, so it calls down far more than a regular: WTSD 51.7, fold to bet 14.5, fold to c-bet 0 (STT, 20000 hands).',
   },
   {
     ids: ['punter'],

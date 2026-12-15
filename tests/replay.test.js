@@ -24,13 +24,7 @@ function makeSession({ n, mode = 'cash', hero = false, seed = 1, ante = 0, anteT
 function play(s, hands) {
   let k = 0;
   while (!s.over && k++ < hands) {
-    try {
-      s.startHand();
-    } catch {
-      // Session.startHand() does not finish a hand that the blinds alone end (everyone all-in from posting), so
-      // such a tournament never sets `over`; reported to the lead. Stop playing this session.
-      break;
-    }
+    s.startHand();
     let guard = 0;
     while (!s.isHandOver() && guard++ < 500) {
       s.runBots();
@@ -128,6 +122,7 @@ test('all-ins, side pots and run-outs replay correctly (short-stacked tournament
           assert.ok(live.every((x) => x.cards && x.cards[0] >= 0), 'every live hand is face up once the hands are tabled');
         }
       }
+      assert.equal(s.over, true, `the ${n}-player tournament (seed ${seed}) played to the end`);
     }
   }
   assert.ok(sidePots > 0, 'some hands had side pots');

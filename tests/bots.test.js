@@ -15,11 +15,12 @@ import { Game } from '../src/game/engine.js';
 import { RNG } from '../src/core/rng.js';
 import { parseCards, handClass } from '../src/core/cards.js';
 import { BOTS, BOT_GROUPS, TABLE_PRESETS, PARAMS, PARAM_KEYS, DEFAULTS, CATALOGUE_NOTES, getBot, describeParams, paramsFor } from '../src/bots/catalog.js';
-import { createBot, paramsHash, resolveDef } from '../src/bots/brain.js';
+import { createBot, paramsHash, resolveDef, smoothCalibration } from '../src/bots/brain.js';
 import { SPECIALS, isNuts } from '../src/bots/special.js';
 import { preflopInfo, posWidth, jamWidth } from '../src/bots/policy.js';
 import { CALIBRATION, JAM_TABLE } from '../src/data/bot-calibration.js';
 import { checkFingerprint } from '../scripts/sim-bots.js';
+import { ALL_CLASSES, comboCount, combosForClass } from '../src/core/ranges.js';
 
 const IDS = BOTS.map((b) => b.id);
 const ADVISOR_IDS = BOTS.filter((b) => b.engine === 'advisor').map((b) => b.id);
@@ -438,6 +439,85 @@ test('scenarios: sticky, trapper, draw chaser, honest, set miner', () => {
   assert.ok((freqs('station', st).call || 0) >= 0.8, 'station calls');
 });
 
+/** Sampled decisions (type, tag, reason) of a bot on one view. */
+function decisions(botId, view, n = 120, seed = 9) {
+  const bot = createBot({ name: botId, botId }, { rng: new RNG(seed), seat: view.seat });
+  return Array.from({ length: n }, () => bot.decide(view, {}));
+}
+
+// equity and calling bar quoted by a facing-bet reason ("44% equity ..., needs 33%" or "..., price 28%, its style
+// calls from 69%"), or null
+function quotedBar(reason) {
+  const eq = /(\d+)% equity/.exec(reason);
+  const bar = /its style calls from (\d+)%/.exec(reason) || /needs (\d+)%/.exec(reason);
+  return eq && bar ? { eq: Number(eq[1]), bar: Number(bar[1]), styled: /its style/.test(reason) } : null;
+}
+
+const PAIR_SPOTS = [
+  { hole: '3c 4d', board: 'Kh 8s 3d 2c Qh', what: 'bottom pair' },
+  { hole: '6c 6d', board: 'Kh Qs 8d 2c 9h', what: 'underpair' },
+  { hole: '9c Td', board: 'Kh 9s 3d 2c 5h', what: 'second pair' },
+  { hole: 'Kc 2d', board: 'Kh 9s 7d Jc 5h', what: 'top pair, weak kicker' },
+  { hole: 'Ac 7d', board: '7h Ks Qd Jc 5h', what: 'third pair' },
+];
+
+test('BOTS-3 the calling station never folds a pair it made, at any street or bet size', () => {
+  for (const s of PAIR_SPOTS) {
+    for (const street of ['flop', 'turn', 'river']) {
+      for (const betFrac of [0.5, 1, 2]) {
+        const f = freqs('station', scenario({ ...s, street, betFrac }), 60);
+        assert.ok(!f.fold, `station folds ${s.what} on the ${street} to a ${betFrac}x pot bet: ${JSON.stringify(f)}`);
+      }
+    }
+  }
+});
+
+test('BOTS-3 the Pot-Odds Robot calls exactly when its equity vs random hands reaches the price', () => {
+  let calls = 0;
+  let folds = 0;
+  const spots = [...PAIR_SPOTS, { hole: '4c 5d', board: 'Kh Qs 9d 2c 8h', what: 'air' }, { hole: 'Ac 2c', board: 'Kh Qs 9c 3c 7d', what: 'ace high' }, { hole: '8c 9c', board: 'Kc 7s 2c 4d Jh', what: 'flush draw' }];
+  for (const s of spots) {
+    for (const street of ['flop', 'turn', 'river']) {
+      for (const betFrac of [0.33, 0.75, 1.5, 3]) {
+        for (const d of decisions('math', scenario({ ...s, street, betFrac }), 30)) {
+          if (d.type !== 'call' && d.type !== 'fold') continue;
+          const q = quotedBar(d.reason);
+          if (!q) continue; // value calls and raises
+          assert.ok(!q.styled, `math quotes a style bar: ${d.reason}`);
+          assert.match(d.reason, /random hand/, d.reason);
+          if (d.type === 'call') calls++, assert.ok(q.eq >= q.bar, `math calls below the price: ${d.reason}`);
+          else folds++, assert.ok(q.eq <= q.bar, `math folds at or above the price: ${d.reason}`);
+        }
+      }
+    }
+  }
+  assert.ok(calls > 20 && folds > 20, `both sides covered: ${calls} calls, ${folds} folds`);
+});
+
+test('BOTS-4 fold and call reasons quote the bar the decision used, for every parametric style', () => {
+  const ids = ['fish', 'station', 'nitreg', 'trapper', 'setminer', 'tag', 'abc', 'beginner', 'whale', 'nit', 'weaktight', 'lag'];
+  const spots = [...PAIR_SPOTS, { hole: 'Ac 2c', board: 'Kh Qs 9c 3c 7d', what: 'ace high' }, { hole: 'Ah Kd', board: 'As 8s 4d 9c 2h', what: 'top pair top kicker' }];
+  let checked = 0;
+  for (const id of ids) {
+    for (const s of spots) {
+      for (const street of ['flop', 'river']) {
+        for (const betFrac of [0.5, 1.5]) {
+          for (const d of decisions(id, scenario({ ...s, street, betFrac }), 12)) {
+            if (d.tag !== 'fold' && d.tag !== 'call') continue;
+            const q = quotedBar(d.reason);
+            if (!q) continue;
+            checked++;
+            // rounded percentages: allow one point
+            if (d.tag === 'fold') assert.ok(q.eq <= q.bar + 1, `${id} folds above its quoted bar: ${d.reason}`);
+            else assert.ok(q.eq + 1 >= q.bar, `${id} calls below its quoted bar: ${d.reason}`);
+          }
+        }
+      }
+    }
+  }
+  assert.ok(checked > 200, `checked ${checked}`);
+});
+
 test('positions: 9-max seats and heads-up are recognised; sensible bots open the heads-up button wide', () => {
   const g = new Game({ seats: Array.from({ length: 9 }, (_, i) => ({ name: `p${i}` })), smallBlind: 1, bigBlind: 2, startingStack: 200, seed: 4 });
   g.startHand();
@@ -523,6 +603,61 @@ test('leak trainers: each filter changes exactly its spot', () => {
   assert.equal(a2.actions.find((a) => a.type === 'check').freq, 1);
   assert.ok(isNuts(parseCards('As Ks'), parseCards('Qs Js Ts 2d 3c')));
   assert.ok(!isNuts(parseCards('Ac Ad'), parseCards('Qs Js Ts 2d 3c')));
+});
+
+/** The big blind's view after folds to a button open of `openBB` (6-max) with hole cards set per call. */
+function bbVsSteal(openBB = 2.5) {
+  const g = new Game({ seats: Array.from({ length: 6 }, (_, i) => ({ name: `p${i}` })), smallBlind: 1, bigBlind: 2, startingStack: 200, seed: 5 });
+  g.startHand();
+  const pos = (s) => g.viewFor(s).positions[s];
+  while (pos(g.hand.toAct) !== 'BTN') g.act({ type: 'fold' });
+  g.act({ type: 'raise', amount: openBB * 2 });
+  g.act({ type: 'fold' }); // small blind
+  assert.equal(pos(g.hand.toAct), 'BB');
+  return g.viewFor(g.hand.toAct);
+}
+
+const mixFreq = (d, type) => (d.mix || []).filter((a) => a.type === type).reduce((s, a) => s + a.freq, 0);
+
+test('BOTS-2 the big-blind over-folder folds 1.6x as often as Solver-lite vs a steal, weakest hands first', () => {
+  const view = bbVsSteal();
+  const leak = createBot({ name: 'l', botId: 'leak-bb-overfold' }, { rng: new RNG(1), seat: view.seat });
+  const base = createBot({ name: 'g', botId: 'gto' }, { rng: new RNG(1), seat: view.seat });
+  let w = 0;
+  let fBase = 0;
+  let fLeak = 0;
+  const byClass = {};
+  for (const cls of ALL_CLASSES) {
+    const [c1] = combosForClass(cls);
+    const v = { ...view, hole: c1.slice() };
+    const k = comboCount(cls);
+    const fb = mixFreq(base.decide(v, {}), 'fold');
+    const dl = leak.decide(v, {});
+    const fl = mixFreq(dl, 'fold');
+    byClass[cls] = { fb, fl };
+    w += k;
+    fBase += k * fb;
+    fLeak += k * fl;
+    if (dl.type !== 'fold') assert.doesNotMatch(dl.reason, /^Leak/, `${cls} ${dl.type} with the leak's reason: ${dl.reason}`);
+  }
+  const ratio = fLeak / fBase;
+  assert.ok(ratio > 1.5 && ratio < 1.7, `fold share ${(fBase / w).toFixed(3)} -> ${(fLeak / w).toFixed(3)} (x${ratio.toFixed(2)})`);
+  // the strongest hands still defend exactly as the baseline does; the leak only ever adds folds
+  for (const cls of ['AA', 'KK', 'AKs', 'AQo', 'JJ']) assert.ok(Math.abs(byClass[cls].fl - byClass[cls].fb) < 1e-9, cls);
+  for (const [cls, r] of Object.entries(byClass)) assert.ok(r.fl >= r.fb - 1e-9, `${cls} folds less with the leak`);
+});
+
+test('BOTS-2 the turn over-folder folds its weak bluff-catchers to a turn bet and keeps its strong hands', () => {
+  const leakVsBase = (hole, board) => {
+    const v = scenario({ hole, board, street: 'turn', betFrac: 0.7 });
+    const leak = createBot({ name: 'l', botId: 'leak-turn-overfold' }, { rng: new RNG(1), seat: v.seat });
+    const base = createBot({ name: 'g', botId: 'gto' }, { rng: new RNG(1), seat: v.seat });
+    return { leak: leak.decide(v, {}), base: base.decide(v, {}) };
+  };
+  const set = leakVsBase('Kc Kd', 'Kh 8s 3c 2d 5h');
+  assert.equal(mixFreq(set.leak, 'fold'), mixFreq(set.base, 'fold'), 'a set is never folded');
+  const weak = leakVsBase('Jc Td', 'Kh 8s 3c Jd 5h');
+  assert.ok(mixFreq(weak.leak, 'fold') >= Math.min(1, mixFreq(weak.base, 'fold') + 0.4), `second pair: base ${JSON.stringify(weak.base.mix)} leak ${JSON.stringify(weak.leak.mix)}`);
 });
 
 // ------------------------------------------------------------------------------------------- dynamic bots
@@ -667,6 +802,104 @@ test('mirror: copies the hero\'s style from its tracked stats', () => {
   assert.equal(st.copying, 'your style');
   assert.ok(st.vpip >= 35, `copied hero VPIP ${st.vpip}`);
   assert.ok(s.bots[0].params && s.bots[0]._internal.mem.sp.mirror.params.vpip >= 0.3, 'mirror loosened up');
+});
+
+/** The mirror's play from hand `from` on, against a "human" seat driven by a catalogue bot's decisions. */
+function mirrorAgainst(heroBotId, hands = 450, from = 100) {
+  const s = new Session({ mode: 'cash', seats: [{ name: 'mirror', botId: 'mirror' }, { name: 'hero', human: true }, ...['abc', 'abc', 'tag', 'abc'].map((x, i) => ({ name: `${x}${i}`, botId: x }))], smallBlind: 1, bigBlind: 2, startingStack: 200, seed: 9, resetStacks: true }, { botFactory: createBot });
+  const hero = createBot({ name: 'h', botId: heroBotId }, { rng: new RNG(1), seat: 1 });
+  let at = null;
+  for (let h = 0; h < hands; h++) {
+    if (h === from) at = { ...s.tracker.players[0] };
+    s.startHand();
+    while (!s.isHandOver()) {
+      if (s.isHumanTurn()) {
+        const d = hero.decide(s.game.viewFor(1), s.botContext(1));
+        s.humanAct(d.type === 'raise' || d.type === 'allin' ? { type: 'raise', amount: d.amount } : { type: d.type });
+      } else s.botAct();
+    }
+  }
+  const end = s.tracker.players[0];
+  const d = (k) => end[k] - at[k];
+  return { vpip: (100 * d('vpip')) / d('hands'), af: d('aggr') / Math.max(1, d('calls')), ftb: (100 * d('foldedToBet')) / Math.max(1, d('facedBet')), wtsd: (100 * d('wtsd')) / Math.max(1, d('sawFlop')) };
+}
+
+test('BOTS-6 the mirror copies postflop style the right way round: a caller is mirrored as a caller, a nit folds', () => {
+  const station = mirrorAgainst('station');
+  const maniac = mirrorAgainst('maniac');
+  const nit = mirrorAgainst('nit');
+  const f = (m) => `VPIP ${m.vpip.toFixed(0)} AF ${m.af.toFixed(2)} FtB ${m.ftb.toFixed(0)} WTSD ${m.wtsd.toFixed(0)}`;
+  const all = `station hero -> ${f(station)}; maniac hero -> ${f(maniac)}; nit hero -> ${f(nit)}`;
+  assert.ok(station.af < 1.2 && station.af < maniac.af - 0.3, `a passive hero is mirrored passively: ${all}`);
+  assert.ok(station.ftb < nit.ftb - 10, `a hero who never folds is mirrored as one who folds less: ${all}`);
+  assert.ok(station.wtsd > nit.wtsd + 8, `... and who goes to showdown more: ${all}`);
+  assert.ok(station.vpip > nit.vpip + 15 && maniac.vpip > nit.vpip + 15, `loose heroes are mirrored loose: ${all}`);
+  // its postflop sliders are the copied numbers themselves: no borrowed calibration shift
+  const cal = smoothCalibration({ ...paramsFor(getBot('abc')), vpip: 0.6, pfr: 0.06, callMargin: -0.17 }, { neutralPostflop: true });
+  assert.equal(cal.a, 1);
+  assert.equal(cal.c, 0);
+});
+
+test('BOTS-7 custom bots: smooth calibration, and the call slider only ever makes it fold more', () => {
+  const abc = paramsFor(getBot('abc'));
+  // an untouched copy keeps its template's calibration; an edit blends the nearest bots smoothly
+  const copy = createBot({ name: 'c', botId: 'abc', bot: { base: 'abc', params: {}, name: 'c' } }, { rng: new RNG(1), seat: 0 });
+  assert.deepEqual({ ...copy.calibration, from: undefined }, { ...createBot({ name: 'a', botId: 'abc' }, { rng: new RNG(1), seat: 0 }).calibration, from: undefined });
+  let prev = null;
+  for (let x = -0.3; x <= 0.1001; x += 0.01) {
+    const cal = smoothCalibration({ ...abc, vpip: 0.45, pfr: 0.06, limp: 0.7, callMargin: Math.round(x * 100) / 100 });
+    assert.ok(Math.abs(cal.c) <= 0.08 + 1e-9, `borrowed call shift capped: ${cal.c}`);
+    if (prev) for (const k of ['v', 'p', 'a']) assert.ok(Math.abs(Math.log(cal[k] / prev[k])) < 0.25, `${k} jumps from ${prev[k]} to ${cal[k]} at callMargin ${x.toFixed(2)}`);
+    prev = cal;
+  }
+  // played out: fold-to-bet rises with the slider and VPIP does not move with it
+  const play = (callMargin) => {
+    const seats = [{ name: 'c', botId: 'abc', bot: { base: 'abc', params: { vpip: 0.45, pfr: 0.06, limp: 0.7, callMargin }, name: 'sweep' } }, ...['abc', 'tag', 'lag', 'abc', 'fish'].map((id, i) => ({ name: `${id}${i}`, botId: id }))];
+    const s = new Session({ mode: 'cash', seats, smallBlind: 1, bigBlind: 2, startingStack: 200, seed: 5, resetStacks: true }, { botFactory: createBot });
+    for (let h = 0; h < 900; h++) {
+      s.startHand();
+      s.runBots();
+    }
+    assert.equal(s.bots[0].calibration.c, 0, 'an edited calling slider plays without a hidden shift');
+    assert.equal(s.bots[0].calibration.a, 1);
+    const t = s.tracker.tendencies(0);
+    return { ftb: 100 * t.ftb.p, vpip: 100 * t.vpip.p };
+  };
+  const r = [-0.3, -0.15, 0, 0.1].map(play);
+  const txt = r.map((x) => `${x.ftb.toFixed(0)}% (VPIP ${x.vpip.toFixed(0)})`).join(' -> ');
+  for (let i = 0; i + 1 < r.length; i++) assert.ok(r[i + 1].ftb > r[i].ftb + 4, `fold-to-bet must rise with the call slider: ${txt}`);
+  assert.ok(Math.max(...r.map((x) => x.vpip)) - Math.min(...r.map((x) => x.vpip)) < 7, `VPIP moves with the call slider: ${txt}`);
+});
+
+test('BOTS-5 custom bots on near-optimal templates: an untouched copy is the template, edited sliders take effect', async () => {
+  const { effectiveParams, estimateFingerprint, playedParams } = await import('../src/ui/botbuilder.js');
+  // the builder snaps sliders to their steps: that alone must never count as an edit
+  for (const b of BOTS) {
+    const def = resolveDef({ name: 'x', botId: b.id, bot: { base: b.id, params: effectiveParams(b), name: 'x' } });
+    assert.equal(paramsHash(paramsFor(def)), paramsHash(paramsFor(b)), `${b.id}: untouched copy changed its params`);
+    assert.equal(def.engine, b.engine, `${b.id}: untouched copy changed engine`);
+    assert.equal(def.special, b.special, `${b.id}: untouched copy lost its special logic`);
+  }
+  // an edited Solver-lite: Skill drops to 0 and the sliders play
+  const gto = getBot('gto');
+  const wild = { ...effectiveParams(gto), vpip: 0.9, pfr: 0.6, bluff: 0.9, aggr: 1 };
+  const def = resolveDef({ name: 'x', botId: 'gto', bot: { base: 'gto', params: wild, name: 'wild' } });
+  assert.equal(def.engine, 'policy');
+  assert.equal(def.params.skill, 0);
+  const views = preflopViews(200);
+  const base = entryRate(createBot({ name: 'g', botId: 'gto' }, { rng: new RNG(3), seat: 0 }), views);
+  const custom = entryRate(createBot({ name: 'w', botId: 'gto', bot: { base: 'gto', params: wild, name: 'wild' } }, { rng: new RNG(3), seat: 0 }), views);
+  assert.ok(custom > base + 0.25, `edited sliders must change its play: enters ${custom.toFixed(2)} vs Solver-lite ${base.toFixed(2)}`);
+  // the builder preview shows what will be played
+  assert.equal(playedParams(gto, wild).skill, 0);
+  assert.ok(estimateFingerprint(playedParams(gto, wild)).vpip > 80);
+  const fpCopy = estimateFingerprint(playedParams(gto, effectiveParams(gto)));
+  assert.ok(fpCopy.vpip >= gto.fingerprint.vpip[0] && fpCopy.vpip <= gto.fingerprint.vpip[1], `an untouched copy previews as Solver-lite: VPIP ${fpCopy.vpip}`);
+  // with Skill below 100% the near-optimal share keeps the template's special logic (the leak)
+  const leaky = resolveDef({ name: 'x', botId: 'leak-river-passive', bot: { base: 'leak-river-passive', params: { ...effectiveParams(getBot('leak-river-passive')), vpip: 0.4, skill: 0.8 }, name: 'l' } });
+  assert.equal(leaky.special, 'leak');
+  assert.equal(leaky.params.skill, 0.8);
+  assert.equal(leaky.advisorBase, true);
 });
 
 test('the Learner reads the hero and counters only on solid evidence', () => {

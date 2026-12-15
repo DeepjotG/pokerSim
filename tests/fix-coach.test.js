@@ -8,6 +8,11 @@ import assert from 'node:assert/strict';
 import { Game } from '../src/game/engine.js';
 import { parseCards } from '../src/core/cards.js';
 import { advise, gradeDecision, warmUp } from '../src/strategy/advisor.js';
+import { pushFoldChart } from '../src/strategy/pushfold.js';
+import { loadEquityMatrix } from '../src/core/hu-matrix.js';
+import { combosForClass } from '../src/core/ranges.js';
+import { nashVerdict } from '../src/ui/drill.js';
+import { Controller } from '../src/ui/controller.js';
 
 warmUp();
 const BB = 10;
@@ -145,4 +150,84 @@ test('COACH-5: MDF and alpha come from the bet faced (chips added vs the pot bef
   assert.equal(kn.potOdds, null);
   assert.equal(kn.requiredEquity, null);
   assert.ok(kn.bluffBreakEven > 0.5 && kn.bluffBreakEven < 0.8, `open alpha ${kn.bluffBreakEven}`);
+});
+
+//   COACH-7: the push/fold drill offers only Fold / All-in up to 15bb, but the coach switched to jam-or-fold only at
+//   12bb, so at 13-15bb it recommended a min-raise the drill does not offer and contradicted the drill's verdicts
+//   (fold AA at 15bb: coach 'Blunder' with no EV, fold Q3s: coach 'Mistake' while the drill says Correct).
+test('COACH-7: in the push/fold drill the coach plays the drill\'s jam-or-fold game up to 15bb', async () => {
+  const eq = await loadEquityMatrix();
+  const GOOD = new Set(['best', 'in-mix', 'fine']);
+  const depth = 15;
+  const chart = pushFoldChart(eq, depth, { sb: 0.5, ante: 0 });
+  const table = (heroSeat, hole) => {
+    // the drill's table: blinds 1/2 chips, both stacks depth x 2, seat 0 on the button (= small blind)
+    const g = new Game({ seats: [{ name: 'a' }, { name: 'b' }], smallBlind: 1, bigBlind: 2, ante: 0, startingStack: depth * 2, seed: 3 });
+    g.dealer = 1;
+    g.startHand();
+    const rest = [];
+    for (let c = 0; c < 52; c++) if (!hole.includes(c)) rest.push(c);
+    g.players[heroSeat].hole = hole.slice();
+    g.players[1 - heroSeat].hole = [rest[7], rest[23]];
+    if (heroSeat === 1) g.act({ type: 'raise', amount: g.legalActions().maxRaiseTo }); // the small blind jams
+    return g;
+  };
+  const cases = { sb: ['AA', 'Q3s', 'K2o', 'J5s', '72o', 'A2o'], bb: ['K8s', 'K6s', 'Q8s', 'QJo', '22', 'A2o'] };
+  for (const [role, list] of Object.entries(cases)) {
+    for (const cls of list) {
+      const g = table(role === 'sb' ? 0 : 1, combosForClass(cls)[0]);
+      const v = g.viewFor(g.current.id);
+      const adv = advise(v, { detail: 'full', mode: 'balanced', jamFoldBB: 15 });
+      assert.equal(adv.source, 'NASH_HU', `${role} ${cls}: source`);
+      assert.ok(!adv.actions.some((a) => a.freq > 0 && a.type === 'raise'), `${role} ${cls}: no min-raise in the mix`);
+      const aggr = role === 'sb' ? { type: 'raise', amount: v.legal.maxRaiseTo } : { type: 'call' };
+      for (const [choice, folded] of [[aggr, false], [{ type: 'fold' }, true]]) {
+        const coachOk = GOOD.has(gradeDecision(adv, choice).grade);
+        const drill = nashVerdict(chart, role, cls, folded);
+        assert.equal(coachOk, drill.ok, `${role} ${cls} ${folded ? 'fold' : 'jam/call'}: coach ${coachOk} vs drill ${drill.ok}`);
+      }
+    }
+  }
+  // the drill session passes its deepest stack to the coach; other games do not
+  const c = new Controller({ scheduler: { schedule: () => 0, cancel() {} }, settings: { speed: 'instant', autoDeal: false } });
+  c.newGame({ mode: 'pushfold', seats: [{ name: 'You', human: true }, { name: 'nash', botId: 'nash' }], smallBlind: 1, bigBlind: 2, drillStacks: [8, 15], seed: 5 });
+  assert.equal(c._ctxFor(0).jamFoldBB, 15);
+  c.newGame({ mode: 'cash', seats: [{ name: 'You', human: true }, { name: 'tag', botId: 'tag' }], smallBlind: 1, bigBlind: 2, seed: 5 });
+  assert.equal(c._ctxFor(0).jamFoldBB, undefined);
+});
+
+//   COACH-8: the exploit lens kept bluffing calling stations on the river (7h6h, 0.7% equity, bet 70% at -1.27bb vs
+//   check +0.03, graded 'Best') because the bluff budget only shrank and the best-response blend moved at most 35%.
+test('COACH-8: the exploit lens stops bluffing air into a credible calling-station read', () => {
+  const tracker = (profile, hands) => {
+    const neutral = { vpip: 0.5, pfr: 0.35, rfi: 0.6, limp: 0.05, threeBet: 0.1, foldTo3Bet: 0.5, fourBet: 0.04, steal: 0.5, foldToSteal: 0.5, cbet: 0.6, foldToCbet: 0.42, donk: 0.05, checkRaise: 0.08, wtsd: 0.3, wsd: 0.5, wwsf: 0.45, ftb: 0.45, afq: 0.4, af: 2 };
+    const P = { ...neutral, ...profile };
+    const prop = (p, n) => ({ k: Math.round(p * n), n, p, ci: [Math.max(0, p - 1 / Math.sqrt(n)), Math.min(1, p + 1 / Math.sqrt(n))] });
+    return {
+      tendencies(i) {
+        const src = i === 1 ? P : neutral;
+        const n = i === 1 ? hands : 0;
+        const out = { name: i === 1 ? 'Villain' : 'You', hands: n, af: src.af };
+        for (const [k, v] of Object.entries(src)) if (k !== 'af') out[k] = prop(v, Math.max(0, Math.round(n * (['vpip', 'pfr'].includes(k) ? 1 : k === 'rfi' || k === 'limp' ? 0.5 : 0.3))));
+        return out;
+      },
+    };
+  };
+  const station = { vpip: 0.65, pfr: 0.08, ftb: 0.12, foldToCbet: 0.12, afq: 0.15, wtsd: 0.55, af: 0.4, foldToSteal: 0.2, threeBet: 0.02 };
+  const overfolder = { vpip: 0.2, pfr: 0.14, ftb: 0.8, foldToCbet: 0.78, afq: 0.3, wtsd: 0.18, af: 1.5, foldToSteal: 0.85 };
+  const aggrOf = (adv) => adv.actions.filter((a) => AGGR.has(a.type)).reduce((s, a) => s + a.freq, 0);
+  const riverAir = (profile, hands) => {
+    const g = play(rigged({ n: 2, button: 0, holes: { 0: '7h6h' }, board: 'KcTd4s2h3c' }), ['r2.5', 'c', 'x', 'x', 'x', 'x', 'x']);
+    const view = g.viewFor(g.current.id);
+    assert.equal(view.seat, 0);
+    return advise(view, { tracker: tracker(profile, hands), history: [], mode: 'exploit', lambda: 0.7, detail: 'full', seat: 0 });
+  };
+  const vsStation = riverAir(station, 300);
+  assert.equal(aggrOf(vsStation), 0, 'no river bluff into a 300-hand station read');
+  const bet = { type: 'raise', amount: 44 };
+  assert.ok(!['best', 'in-mix'].includes(gradeDecision(vsStation, bet).grade), 'the bluff is not graded as part of the plan');
+  // an over-folder still gets bluffed: those bets are +EV under the read
+  assert.ok(aggrOf(riverAir(overfolder, 300)) > 0.9, 'over-folder: keep bluffing');
+  // a 12-hand sample is not a read: the lens stays at the baseline mix
+  assert.ok(aggrOf(riverAir(station, 12)) > 0.5, 'small sample: baseline');
 });

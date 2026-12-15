@@ -597,7 +597,9 @@ export function regimeOf(spot) {
   if (E <= 150) return 'BASE';
   return 'DEEP';
 }
-const pfLimit = (spot) => (spot.anteBB >= 0.1 ? 15 : 12);
+// jam-or-fold depth: 12bb (15bb with antes); a push/fold drill (spot.jamFoldBB, see preflopMix) plays the jam-or-fold
+// game up to its own deepest stack, so the coach answers in the game the drill offers (COACH-7)
+const pfLimit = (spot) => Math.max(spot.anteBB >= 0.1 ? 15 : 12, spot.jamFoldBB > 0 ? spot.jamFoldBB : 0);
 const REGIME_TEXT = {
   PF: 'jam-or-fold depth',
   S20: '12-20bb: 2bb opens, 3-bets are all-in',
@@ -1573,6 +1575,11 @@ export function preflopMix(view, opts = {}) {
   let spot = null;
   try {
     spot = preflopSpot(view);
+    // opts.jamFoldBB: a push/fold drill, where jam-or-fold is the game up to that depth (its own cache entries)
+    if (spot && opts.jamFoldBB > 0) {
+      spot.jamFoldBB = opts.jamFoldBB;
+      if (spot.sig) spot.sig += `|jf${opts.jamFoldBB}`;
+    }
     const strat = preflopStrategy(spot, opts);
     const cls = handClass(view.hole[0], view.hole[1]);
     const i = CLASS_INDEX[cls];

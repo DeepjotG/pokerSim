@@ -5,9 +5,9 @@
 // does not share a card (card removal), each weighted equally. Trials cycle through
 // those combo pairs in turn (stratified), with a random 5-card board each time.
 //
-//   node scripts/gen-hu-equity.js [trialsPerPair=100000] [seed=20261215]
+//   node scripts/gen-hu-equity.js [trialsPerPair=200000] [seed=20261215]   (the defaults reproduce the shipped table)
 //
-// Runs on all CPU cores with worker_threads (about 5 minutes on 4 cores).
+// Runs on all CPU cores with worker_threads (about 10 minutes on 4 cores).
 
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { writeFileSync } from 'node:fs';
@@ -85,7 +85,7 @@ if (!isMainThread) {
   }
   parentPort.postMessage({ done: out });
 } else if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const trials = Number(process.argv[2] || 100_000);
+  const trials = Number(process.argv[2] || 200_000);
   const seed = Number(process.argv[3] || 20261215);
   const jobs = [];
   for (let i = 0; i < N; i++) for (let j = i + 1; j < N; j++) jobs.push([i, j]);

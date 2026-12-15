@@ -42,6 +42,10 @@ const JAM_STACKS = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 20, 
 const COPY = { tilter: 'tag', grudge: 'tag', moody: 'abc', mirror: 'abc' };
 const SKIP = new Set(['random', 'callbot', 'raisebot', 'jambot', 'checkfold', 'shapeshifter']);
 const LIMITS = { v: [0.3, 4], p: [0.3, 4], t: [0.3, 4], b: [0.2, 3], a: [0.3, 4], c: [-0.45, 0.45] };
+// The call-threshold shift must not undo a calling identity: the Pot-Odds Robot ('price' rule) ignores it, so it
+// stays 0; the station and the whale may be fitted to call more than their params say, never less.
+const C_LIMITS = { station: [-0.45, 0], whale: [-0.45, 0] };
+const limitsFor = (def) => ({ ...LIMITS, c: def.callRule === 'price' ? [0, 0] : C_LIMITS[def.id] || LIMITS.c });
 
 const clamp = (x, lo, hi) => (x < lo ? lo : x > hi ? hi : x);
 const centre = (r) => (r[0] + r[1]) / 2;
@@ -86,7 +90,9 @@ function loss(def, m) {
 function calibrateOne(id, { hands, iters, seed, start }) {
   const def = getBot(id);
   const fp = def.fingerprint;
+  const lim = limitsFor(def);
   let cal = { v: 1, p: 1, t: 1, b: 1, a: 1, c: 0, ...(start || {}) };
+  cal.c = clamp(cal.c, lim.c[0], lim.c[1]);
   let best = null;
   const trail = [];
   for (let it = 0; it < iters; it++) {
@@ -121,11 +127,11 @@ function calibrateOne(id, { hands, iters, seed, start }) {
       // AF is (bets + raises) / calls: when the aggression knob is pinned at its limit, call less (or more) instead,
       // as long as WTSD has room to move in that direction
       const low = m.af < centre(fp.af);
-      const pinned = low ? cal.a >= LIMITS.a[1] * 0.97 : cal.a <= LIMITS.a[0] * 1.03;
+      const pinned = low ? cal.a >= lim.a[1] * 0.97 : cal.a <= lim.a[0] * 1.03;
       const room = !fp.wtsd || !Number.isFinite(m.wtsd) || (low ? m.wtsd > fp.wtsd[0] + 0.3 * (fp.wtsd[1] - fp.wtsd[0]) : m.wtsd < fp.wtsd[1] - 0.3 * (fp.wtsd[1] - fp.wtsd[0]));
       if (pinned && wtsdOk && room) next.c = cal.c + (low ? 0.04 : -0.04) * damp;
     }
-    for (const k of Object.keys(LIMITS)) next[k] = round(clamp(next[k], LIMITS[k][0], LIMITS[k][1]), 4);
+    for (const k of Object.keys(lim)) next[k] = round(clamp(next[k], lim[k][0], lim[k][1]), 4);
     cal = next;
   }
   return { id, cal: best.cal, measured: best.m, loss: best.loss, trail };

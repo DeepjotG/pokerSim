@@ -304,6 +304,7 @@ const controls = mountControls(dockRoot, {
     togglePause: () => togglePause(),
     toggleShowCards: () => toggleShowCards(),
     takeSeat: () => takeSeat(),
+    imBack: () => imBack(),
     leave: () => leaveTable(),
     toast,
   },
@@ -650,8 +651,10 @@ function buildMenu() {
       if (features.mp) {
         const me = controller.info && controller.you.seat >= 0 ? controller.info.seats[controller.you.seat] : null;
         if (id === 'sitout') {
-          b.hidden = !me || controller.info.mode !== 'cash' || !controller.info.started;
-          b.querySelector('.mi-label').textContent = me && me.sittingOut ? 'I’m back' : 'Sit out';
+          // cash: sit out and come back. A Sit & Go has no sitting out, but a player the clock marked away comes back here
+          const out = !!(me && (me.sittingOut || me.away));
+          b.hidden = !me || !controller.info.started || !!controller.info.over || (controller.info.mode !== 'cash' && !out);
+          b.querySelector('.mi-label').textContent = out ? 'I’m back' : 'Sit out';
         }
         if (id === 'mp-pause') b.querySelector('.mi-label').textContent = controller.serverPaused ? 'Resume' : 'Pause after this hand';
         if (id === 'end') b.hidden = !(controller.info && controller.info.started && !controller.info.over);
@@ -1617,8 +1620,17 @@ function myRoomSeat() {
 function toggleSitOut() {
   const me = myRoomSeat();
   if (!me || roomClosed) return;
-  controller.sitOut(!me.sittingOut);
-  announce(me.sittingOut ? 'You will be dealt in again.' : 'You sit out from the next hand.');
+  if (me.sittingOut || me.away) return imBack();
+  controller.sitOut(true);
+  announce('You sit out from the next hand.');
+}
+
+/** Back from sitting out (cash) or from away (the clock ran out twice): the player plays their own hands again. */
+function imBack() {
+  const me = myRoomSeat();
+  if (!me || roomClosed || !(me.sittingOut || me.away)) return;
+  controller.sitOut(false);
+  announce(me.sittingOut ? 'You will be dealt in again.' : 'You are back: you play your own hands again.');
 }
 
 /** Watching: take an open seat (with the name used last time, or one typed now). */

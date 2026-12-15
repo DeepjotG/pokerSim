@@ -33,7 +33,10 @@
 //            donk and block bets, bluffs (divided by the number of opponents); facing a bet it calls when equity
 //            beats the pot odds plus callMargin (raiseFear when raised, drawChase discounts for draws, mdf blends
 //            toward pot-odds defence), raises for value, check-raises, floats, and lets sticky / heroCall override
-//            folds. Bet sizes: betSize x street multiplier, sizeNoise, sizeTell (size follows strength), overbets,
+//            folds. A catalogue callRule (paramsFor puts it in P) is a hard rule no knob can undo: 'price' (the
+//            Pot-Odds Robot) calls exactly when equity reaches the price plus callMargin, with no fear, noise,
+//            draw premium, calibration shift or sticky/hero-call overrides; 'pairs' (the station) never folds a
+//            pair made with its own cards. Fold and call reasons quote the bar the decision used (barText). Bet sizes: betSize x street multiplier, sizeNoise, sizeTell (size follows strength), overbets,
 //            min-raises and jams, and a commitment rule (a raise of 40%+ of the stack becomes all-in).
 //   Raise wars  from the 4th raise of a street on it never makes another non-all-in raise: value hands move all-in,
 //            everything else calls (capRaiseWar), so bot-vs-bot raise wars always end.
@@ -69,6 +72,14 @@ const N = 169;
 const clamp = (x, lo, hi) => (x < lo ? lo : x > hi ? hi : x);
 const lerp = (a, b, t) => a + (b - a) * t;
 const pct = (x) => `${Math.round(x * 100)}%`;
+/**
+ * The calling bar in words: the pot-odds price, and the bar this style actually used when its margin, its fear of a
+ * raise, players still to act or a draw premium move it (so a reason never reads "folds 50% equity, needs 28%").
+ */
+function barText(req, thr) {
+  if (Math.abs(thr - req) < 0.005) return `needs ${pct(req)}`;
+  return `price ${pct(req)}, its style calls from ${pct(Math.max(0, thr))}`;
+}
 const bbStr = (chips, bb) => {
   const x = Math.round((chips / bb) * 10) / 10;
   return `${Number.isInteger(x) ? x : x.toFixed(1)}bb`;
@@ -321,7 +332,7 @@ function raiseAmount(view, target, P, rng, { allowJamRoll = view.street === 'pre
   if (P.minRaise > 0 && rng.chance(P.minRaise)) {
     to = L.minRaiseTo;
     how = 'min';
-  } else if (allowJamRoll && P.jam > 0 && rng.chance(P.jam)) {
+  } else if (allowJamRoll && P.jam > 0 && !(P._jamMaxBB > 0 && effectiveStack(view) / view.bigBlind > P._jamMaxBB) && rng.chance(P.jam)) {
     to = L.maxRaiseTo;
     how = 'jam';
   }
@@ -695,8 +706,10 @@ function allInDecide(view, P, rng, env, st, ctx) {
   let thr = req + 0.5 * (P.callMargin + (env.cal ? env.cal.c : 0)) + 0.04 * P.raiseFear + 0.03 * Math.max(0, behindLive) - (P._allInCall || 0);
   if (P._icm && P._icm > 1) thr = (P._icm * req) / (1 + (P._icm - 1) * req) + 0.5 * P.callMargin;
   thr += P.noise * 0.5 * rng.normal();
+  if (P.callRule === 'price') thr = req + P.callMargin; // the Pot-Odds Robot: the price alone
   const callIt = e >= thr;
-  const why = `${cls} has ${pct(e)} equity vs a ${pct(W)} ${st.lastAllIn ? 'jamming' : 'raising'} range, needs ${pct(req)}`;
+  const vs = P.rangeModel === 0 ? 'vs random hands' : `vs a ${pct(W)} ${st.lastAllIn ? 'jamming' : 'raising'} range`;
+  const why = `${cls} has ${pct(e)} equity ${vs}, ${barText(req, thr)}`;
   if (!callIt) return dFold(view, `Folds: ${why}`, 'fold');
   // strong hands re-jam when it is still possible (isolation), else call
   if (L.canRaise && !st.lastAllIn && e >= thr + 0.12) return dRaise(view, L.maxRaiseTo, P, rng, `Jams: ${why}`, 'jam', null, { allowJamRoll: false });
@@ -1096,7 +1109,7 @@ function postflopDecide(view, P, rng, env) {
   // thresholds
   const vThr = Math.pow(clamp(P.valueThresh + z, 0.3, 0.95), n) + 0.05 * (n - 1);
   const aggScale = (p) => 1 - Math.pow(1 - clamp(p, 0, 1), cal.a); // calibration: more or less aggressive
-  const eqTxt = `${pct(e)} equity${n > 1 ? ` vs ${n} players` : ''}`;
+  const eqTxt = `${pct(e)} equity${P.rangeModel === 0 ? (n > 1 ? ` vs ${n} random hands` : ' vs a random hand') : n > 1 ? ` vs ${n} players` : ''}`;
   const made = hi.made || hi.name || '';
   const stack = view.stack;
   const spr = pot > 0 ? effectiveStack(view) / pot : 10;
@@ -1135,8 +1148,8 @@ function postflopDecide(view, P, rng, env) {
       const { f } = sizeFraction(P, rng, si, Math.max(e, 0.5), {});
       return dRaise(view, betTo(f), P, rng, `Semi-bluffs a ${hi.draws.join(' + ')} (${eqTxt})`, 'semi-bluff');
     }
-    // c-bet
-    if (ps.cbetOpp) {
+    // c-bet (a style that never bluffs does not c-bet air)
+    if (ps.cbetOpp && !(air && P.bluff <= 0)) {
       const texF = P._cbetFixed ? 1 : tex && tex.label === 'dry' ? 1.12 : tex && tex.label === 'wet' ? 0.8 : 1;
       const multi = P._cbetFixed ? 1 : Math.pow(0.6, n - 1);
       // calibration knob b scales the c-bet branch so the MEASURED c-bet (value bets included) matches the catalogue
@@ -1185,10 +1198,13 @@ function postflopDecide(view, P, rng, env) {
   if (strongDraw) thr -= P.drawChase * 0.18;
   else if (anyDraw) thr -= P.drawChase * 0.06;
   if (P.mdf > 0) thr = lerp(thr, req, P.mdf);
+  // the Pot-Odds Robot: the price and its own margin, nothing else (no read, no fear, no noise, no draw premium)
+  if (P.callRule === 'price') thr = req + P.callMargin;
   const facingAllIn = L.callAmount >= stack || !L.canRaise;
   const raiseThr = ps.facingRaise ? Math.max(0.85, vThr + 0.2) : Math.max(0.7, vThr + 0.12);
   const raiseTo = () => view.currentBet * 3 + (pot - view.currentBet * 2) * 0.35;
-  const priceTxt = `needs ${pct(req)}`;
+  // the reason quotes the bar the decision used: the price alone, or the price moved by this style
+  const priceTxt = barText(req, thr);
   // value raise
   if (e >= raiseThr && L.canRaise && !noSetNoBet) {
     if (monster && P.slowplay > 0 && rng.chance(P.slowplay * (si === 3 ? 0.4 : 0.8))) return dCall(view, `Slow-plays ${made.toLowerCase()}: just calls (${eqTxt})`, 'slowplay');
@@ -1208,7 +1224,7 @@ function postflopDecide(view, P, rng, env) {
     const pX = aggScale(P.checkRaise);
     if (e >= vThr && rng.chance(Math.min(1, pX * 2.2))) return dRaise(view, raiseTo(), P, rng, `Check-raises ${made.toLowerCase()} for value (${eqTxt})`, 'xr-value');
     if (strongDraw && rng.chance(pX * 1.4 * clamp(P.semiBluff / 0.4, 0, 1.5))) return dRaise(view, raiseTo(), P, rng, `Check-raises a ${hi.draws[0]} as a semi-bluff`, 'xr-semi');
-    if (air && rng.chance(pX * 0.35)) return dRaise(view, raiseTo(), P, rng, `Check-raise bluffs with ${made.toLowerCase()}`, 'xr-bluff');
+    if (air && P.bluff > 0 && rng.chance(pX * 0.35)) return dRaise(view, raiseTo(), P, rng, `Check-raise bluffs with ${made.toLowerCase()}`, 'xr-bluff');
   }
   // semi-bluff raise
   if (strongDraw && !ps.facingRaise && L.canRaise && rng.chance(aggScale(P.semiBluff * 0.3))) {
@@ -1222,6 +1238,14 @@ function postflopDecide(view, P, rng, env) {
       if (rng.chance(pB)) return dRaise(view, raiseTo(), P, rng, `Raises ${made.toLowerCase()} as a bluff with some equity (${eqTxt})`, 'raise-bluff', [{ type: 'raise', freq: pB }, { type: 'call', freq: 1 - pB }]);
     }
     return dCall(view, `Calls with ${made.toLowerCase()}: ${eqTxt}, ${priceTxt}`, 'call', [{ type: 'call', freq: 1 }]);
+  }
+  // the calling station never folds a pair it made with its own cards
+  if (P.callRule === 'pairs' && pairPlus) return dCall(view, `Never folds a pair: calls with ${made.toLowerCase()} (${eqTxt}, ${priceTxt})`, 'pair-call');
+  if (P.callRule === 'price') {
+    if (air && !ps.facingRaise && L.canRaise && P.bluff > 0 && rng.chance(aggScale(P.bluff * 0.2 * att.bluff))) {
+      return dRaise(view, raiseTo(), P, rng, `Bluff-raises with ${made.toLowerCase()}`, 'raise-bluff');
+    }
+    return dFold(view, `Folds ${made.toLowerCase()}: ${eqTxt}, ${priceTxt}${ps.facingRaise ? ' facing a raise' : ''}`, 'fold');
   }
   if (topPairPlus && stickyP > 0 && rng.chance(stickyP)) return dCall(view, `Will not fold ${made.toLowerCase()}`, 'sticky');
   if (si === 3 && (pairPlus || /^Ace high/i.test(hi.name || '') || rankOf(Math.max(...view.hole)) === 12) && P.heroCall > 0 && rng.chance(P.heroCall)) {

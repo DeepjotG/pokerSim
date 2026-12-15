@@ -902,6 +902,11 @@ export function mountTable(root, { controller, getSettings, features = {}, isFas
         if (v) showTag(v, `+${amt(e.amount)} rebuy`);
         break;
       }
+      case 'restack': {
+        const v = seats[e.player];
+        if (v) showTag(v, `cashed out ${amt(e.cashedOut)}`);
+        break;
+      }
       case 'post': {
         const s = M.seats[e.player];
         const v = seats[e.player];
