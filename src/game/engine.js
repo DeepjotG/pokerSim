@@ -143,21 +143,34 @@ export class Game {
    * even if that seat is now empty. Heads-up the button posts the small blind and the last hand's big blind does not
    * post it again (the button is adjusted when the table goes heads-up).
    */
-  _buttonAndBlinds(nIn) {
+  _buttonAndBlinds(nIn, isIn = null) {
+    const next = (from) => this._nextInHand(from, isIn);
+    const has = isIn || ((i) => this.players[i].stack > 0);
     const last = this.lastBlinds;
     if (last && nIn === 2) {
-      const bb = this._nextInHand(last.bb);
-      const dealer = this._nextInHand(bb); // the other player
+      const bb = next(last.bb);
+      const dealer = next(bb); // the other player
       return { dealer, sb: dealer, bb, sbSeat: dealer };
     }
     if (last && !last.headsUp) {
-      const sb = this.players[last.bb].stack > 0 ? last.bb : -1;
-      return { dealer: last.sbSeat, sb, bb: this._nextInHand(last.bb), sbSeat: last.bb };
+      const sb = has(last.bb) ? last.bb : -1;
+      return { dealer: last.sbSeat, sb, bb: next(last.bb), sbSeat: last.bb };
     }
     // first hand, a placed button, or more players than a heads-up last hand: plain rotation
-    const dealer = this._nextInHand(this.dealer);
-    const sb = nIn === 2 ? dealer : this._nextInHand(dealer);
-    return { dealer, sb, bb: this._nextInHand(sb), sbSeat: sb };
+    const dealer = next(this.dealer);
+    const sb = nIn === 2 ? dealer : next(dealer);
+    return { dealer, sb, bb: next(sb), sbSeat: sb };
+  }
+
+  /**
+   * The button and blinds the next hand would have if exactly the seats with `active[i]` true were dealt in
+   * (no state changes). Used to seat a returning cash player when the big blind reaches them.
+   */
+  previewBlinds(active) {
+    const nIn = active.filter(Boolean).length;
+    if (nIn < 2) return null;
+    const { dealer, sb, bb } = this._buttonAndBlinds(nIn, (i) => !!active[i]);
+    return { dealer, sb, bb };
   }
 
   /** Put the button on `seat` (a player with chips) for the next hand; the blinds follow it (drills). */
@@ -183,11 +196,11 @@ export class Game {
     this.hand.events.push(ev);
   }
 
-  _nextInHand(from) {
+  _nextInHand(from, isIn = null) {
     const n = this.players.length;
     for (let k = 1; k <= n; k++) {
       const i = (((from + k) % n) + n) % n;
-      if (this.players[i].stack > 0 || this.players[i].inHand) return i;
+      if (isIn ? isIn(i) : this.players[i].stack > 0 || this.players[i].inHand) return i;
     }
     return -1;
   }

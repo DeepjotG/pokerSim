@@ -166,12 +166,20 @@ export function attachMultiplayer(server, opts = {}) {
   const sockets = new Set(); // per-socket state
   const perIp = new Map(); // ip -> open WebSockets
   const creations = new Map(); // ip -> timestamps of room creations in the last minute
+  const pendingCreates = new Map(); // ip -> creations admitted but still reading their body
   let closed = false;
   let seq = 0;
 
   // ---------------------------------------------------------------- rooms
 
-  function createRoom(req) {
+  /** Live (not finished) rooms created from `ip`, plus creations from it still reading their body. */
+  function roomsOf(ip) {
+    let n = pendingCreates.get(ip) || 0;
+    for (const room of rooms.values()) if (room.creatorIp === ip && !room.destroyed && !room.over) n++;
+    return n;
+  }
+
+  function createRoom(req, ip = null) {
     let code = null;
     for (let i = 0; i < 100 && !code; i++) {
       const c = randomRoomCode();
@@ -188,6 +196,7 @@ export function attachMultiplayer(server, opts = {}) {
         if (rooms.get(code) === room) rooms.delete(code);
       },
     });
+    room.creatorIp = ip;
     rooms.set(code, room);
     return room;
   }
@@ -221,28 +230,46 @@ export function attachMultiplayer(server, opts = {}) {
     const now = Date.now();
     const recent = (creations.get(ip) || []).filter((t) => t > now - 60_000);
     if (recent.length >= L.createsPerMinute) return fail(req, res, 429, 'rate_limited', 'Too many tables created: wait a minute.', { 'Retry-After': '60' });
-    let raw;
-    try {
-      raw = await readBody(req, L.maxBody, bodyTimeoutMs);
-    } catch (err) {
-      const status = err.status || 400;
-      if (status === 413) req.resume(); // discard the rest; the connection closes after the answer
-      return fail(req, res, status, status === 413 ? 'too_large' : 'bad_request', err.message, status === 413 ? { Connection: 'close' } : {});
-    }
-    let body;
-    try {
-      body = JSON.parse(raw.toString('utf8'));
-    } catch {
-      return fail(req, res, 400, 'bad_json', 'The request body is not valid JSON.');
-    }
-    if (closed) return fail(req, res, 503, 'closing', 'The server is shutting down.');
-    if (rooms.size >= L.maxRooms) return fail(req, res, 503, 'too_many_rooms', 'The server has too many tables right now: try again later.');
-    const r = sanitizeRoomRequest(body);
-    if (!r.ok) return fail(req, res, 400, r.error || 'bad_cfg', r.text);
+    if (roomsOf(ip) >= L.roomsPerIp) return fail(req, res, 429, 'too_many_tables', 'You already have the most tables open: finish one, or wait a few minutes for empty ones to close.', { 'Retry-After': '120' });
+    // Reserve the slot now, before any await, so concurrent requests from this address see it (no check-then-act race).
     recent.push(now);
     creations.set(ip, recent);
-    const room = createRoom(r);
-    return sendJson(req, res, 201, { room: room.code, token: room.hostToken, seat: room.hostSeat, v: PROTOCOL_VERSION });
+    pendingCreates.set(ip, (pendingCreates.get(ip) || 0) + 1);
+    let created = false;
+    try {
+      let raw;
+      try {
+        raw = await readBody(req, L.maxBody, bodyTimeoutMs);
+      } catch (err) {
+        const status = err.status || 400;
+        if (status === 413) req.resume(); // discard the rest; the connection closes after the answer
+        return fail(req, res, status, status === 413 ? 'too_large' : 'bad_request', err.message, status === 413 ? { Connection: 'close' } : {});
+      }
+      let body;
+      try {
+        body = JSON.parse(raw.toString('utf8'));
+      } catch {
+        return fail(req, res, 400, 'bad_json', 'The request body is not valid JSON.');
+      }
+      if (closed) return fail(req, res, 503, 'closing', 'The server is shutting down.');
+      if (rooms.size >= L.maxRooms) return fail(req, res, 503, 'too_many_rooms', 'The server has too many tables right now: try again later.');
+      const r = sanitizeRoomRequest(body);
+      if (!r.ok) return fail(req, res, 400, r.error || 'bad_cfg', r.text);
+      const room = createRoom(r, ip);
+      created = true;
+      return sendJson(req, res, 201, { room: room.code, token: room.hostToken, seat: room.hostSeat, v: PROTOCOL_VERSION });
+    } finally {
+      const n = (pendingCreates.get(ip) || 1) - 1;
+      if (n > 0) pendingCreates.set(ip, n);
+      else pendingCreates.delete(ip);
+      if (!created) {
+        // a refused request gives its slot back (only created tables count toward the per-minute limit)
+        const list = creations.get(ip);
+        const i = list ? list.indexOf(now) : -1;
+        if (i >= 0) list.splice(i, 1);
+        if (list && !list.length) creations.delete(ip);
+      }
+    }
   }
 
   /** Returns true when the request was an API request (answered here). */
@@ -368,6 +395,7 @@ export function attachMultiplayer(server, opts = {}) {
     const st = { id, ip, ws, room: null, windowStart: Date.now(), count: 0, bad: 0, helloTimer: null, conn: null };
     st.conn = {
       id,
+      ip,
       send: (obj) => sendTo(st, obj),
       close: (code, reason) => {
         try {
@@ -416,6 +444,7 @@ export function attachMultiplayer(server, opts = {}) {
       if (!originAllowed(req)) return rejectUpgrade(socket, 403, 'Cross-origin WebSocket connections are not allowed');
       const ip = clientIp(req);
       if ((perIp.get(ip) || 0) >= L.socketsPerIp) return rejectUpgrade(socket, 429, 'Too many connections from your address');
+      if (sockets.size >= L.maxSockets) return rejectUpgrade(socket, 503, 'The server is busy: try again later');
       const ws = acceptUpgrade(req, socket, head, { maxPayload: L.maxFrame, pingInterval });
       if (ws) onSocket(ws, ip);
     } catch (err) {

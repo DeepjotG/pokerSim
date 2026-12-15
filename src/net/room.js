@@ -43,6 +43,9 @@ export const TIMING = Object.freeze({
   GRACE_MS: 3000, // a disconnected player's turn is auto-played after this (not scaled)
   CLOSE_AFTER_OVER_MS: 60_000, // the room closes this long after the game is over (not scaled)
   EMPTY_ROOM_MS: 15 * 60_000, // destroyed this long after the last client left
+  UNSTARTED_EMPTY_MS: 2 * 60_000, // ... or after this, if the game never started (abandoned or never-joined tables)
+  PENDING_MS: 2 * 60_000, // a newcomer still choosing a name after this becomes a spectator (or is let go if none fit)
+  KICK_BAN_MS: 30 * 60_000, // a removed player's address cannot come back to the table for this long
   IDLE_ROOM_MS: 3 * 3600_000, // destroyed after this long without any action
 });
 
@@ -173,7 +176,7 @@ export function recordFor(record, seat = -1) {
 // ------------------------------------------------------------------ seats
 
 function seatRecord(kind, name, extra = {}) {
-  return { kind, name, token: null, connId: null, sittingOut: false, away: false, timeouts: 0, pendingJoin: false, vacate: null, reserved: 0, buyIns: 0, botCfg: null, def: null, ...extra };
+  return { kind, name, token: null, connId: null, ip: null, sittingOut: false, away: false, timeouts: 0, pendingJoin: false, owesBlind: false, vacate: null, reserved: 0, buyIns: 0, botCfg: null, def: null, ...extra };
 }
 
 const isPerson = (st) => !!st && (st.kind === 'host' || st.kind === 'human');
@@ -233,6 +236,7 @@ export class Room {
     });
 
     this.clients = new Map(); // conn.id -> { conn, seat, role: 'pending' | 'seated' | 'spectator', hello }
+    this.bans = new Map(); // address -> time until which a player the host removed may not come back
     this.session = null;
     this.started = false;
     this.over = false;
@@ -288,7 +292,7 @@ export class Room {
       options: { timer: this.options.timer, guestCoach: !!this.options.guestCoach, hideBotTypes: !!this.options.hideBotTypes, botSpeed: this.options.botSpeed, autoRebuy: !!this.options.autoRebuy },
       spectators: this._spectators(),
       seats: this.seats.map((st, i) => {
-        const o = { seat: i, kind: st.kind, name: st.kind === 'open' ? OPEN_NAME : st.name, connected: st.kind === 'bot' || st.connId !== null, sittingOut: !!st.sittingOut, away: !!st.away, leaving: !!st.vacate };
+        const o = { seat: i, kind: st.kind, name: st.kind === 'open' ? OPEN_NAME : st.name, connected: st.kind === 'bot' || st.connId !== null, sittingOut: !!st.sittingOut, away: !!st.away, leaving: !!st.vacate, waitingForBB: !!(st.owesBlind && !st.sittingOut && !st.vacate && (st.reserved > 0 || st.pendingJoin)) };
         if (st.kind === 'bot' && !hide && st.def) Object.assign(o, { botId: st.def.id, avatar: st.def.avatar, short: st.def.short, style: st.def.style, tier: st.def.tier });
         return o;
       }),
@@ -335,7 +339,7 @@ export class Room {
   /** Should the registry drop this room (idle or abandoned)? */
   expired(now = this.now()) {
     if (this.destroyed) return true;
-    if (this.clients.size === 0 && this.emptySince !== null && now - this.emptySince >= TIMING.EMPTY_ROOM_MS) return true;
+    if (this.clients.size === 0 && this.emptySince !== null && now - this.emptySince >= (this.started ? TIMING.EMPTY_ROOM_MS : TIMING.UNSTARTED_EMPTY_MS)) return true;
     return now - this.lastActivity >= TIMING.IDLE_ROOM_MS;
   }
 
@@ -547,10 +551,35 @@ export class Room {
     return 'bots';
   }
 
+  /** Clients watching without a seat. Newcomers still choosing a name ('pending') do not count, so idle
+   *  connections can never keep a friend away from an open seat; they become spectators after PENDING_MS. */
   _spectators() {
     let n = 0;
-    for (const c of this.clients.values()) if (c.hello && c.seat < 0) n++;
+    for (const c of this.clients.values()) if (c.hello && c.seat < 0 && c.role === 'spectator') n++;
     return n;
+  }
+
+  _banned(c) {
+    const ip = c.conn.ip;
+    if (ip === undefined || ip === null) return false;
+    const until = this.bans.get(ip);
+    if (until === undefined) return false;
+    if (until > this.now()) return true;
+    this.bans.delete(ip);
+    return false;
+  }
+
+  /** A newcomer who never chose a name: watch if there is room, else let the connection go. */
+  _pendingExpired(id) {
+    const c = this.clients.get(id);
+    if (!c || c.role !== 'pending' || c.seat >= 0) return;
+    if (this._spectators() < LIMITS.maxSpectators) {
+      c.role = 'spectator'; // it can still send `join` while a seat is open
+      this._broadcastInfo();
+    } else {
+      this._error(c, 'room_full');
+      this._drop(c, CLOSE.ROOM_FULL, 'The table is full');
+    }
   }
 
   _isHost(c) {
@@ -605,13 +634,20 @@ export class Room {
       c.hello = true;
       return this._bind(c, i);
     }
-    if (this._spectators() >= LIMITS.maxSpectators) {
+    if (this._banned(c)) {
+      this._error(c, 'kicked');
+      return this._drop(c, CLOSE.KICKED, 'Removed by the host');
+    }
+    const seatFree = this._openSeat() >= 0;
+    if (!seatFree && this._spectators() >= LIMITS.maxSpectators) {
       this._error(c, 'room_full');
       return this._drop(c, CLOSE.ROOM_FULL, 'The table is full');
     }
     c.hello = true;
-    if (this._openSeat() >= 0) {
+    if (seatFree) {
       c.role = 'pending';
+      const id = c.conn.id;
+      this._later(() => this._pendingExpired(id), TIMING.PENDING_MS);
       this._send(c, { t: 'needName', room: this.code, info: this.info });
     } else {
       c.role = 'spectator';
@@ -640,6 +676,7 @@ export class Room {
       }
     }
     st.connId = c.conn.id;
+    st.ip = c.conn.ip ?? null; // last known address of the occupant (a kick bans it)
     c.seat = i;
     c.role = 'seated';
     const wasAway = st.away && !st.vacate;
@@ -668,16 +705,23 @@ export class Room {
     if (this.over) return this._error(c, 'over');
     const i = this._openSeat();
     if (i < 0) {
-      // no seat left: watch instead
+      // no seat left: watch instead, if there is room to watch
+      if (c.role !== 'spectator' && this._spectators() >= LIMITS.maxSpectators) {
+        this._error(c, 'room_full');
+        return this._drop(c, CLOSE.ROOM_FULL, 'The table is full');
+      }
       c.role = 'spectator';
       this._welcome(c);
+      this._broadcastInfo();
       return;
     }
     const taken = this.seats.filter((s, k) => k !== i && s.kind !== 'open').map((s) => s.name);
     const name = uniqueName(sanitizeName(msg.name, `Player ${i + 1}`), taken);
     // `since`: the first hand this occupant is dealt into; the seat's cards of any earlier hand were someone else's
     const since = this.started && this.session ? this.session.game.handNumber + 1 : 0;
-    Object.assign(this.seats[i], seatRecord('human', name, { token: randomToken(), pendingJoin: this.started, since }));
+    // joining a cash game already under way: dealt in when the big blind reaches the seat (no free hands)
+    const owesBlind = this.mode === 'cash' && since > 1;
+    Object.assign(this.seats[i], seatRecord('human', name, { token: randomToken(), pendingJoin: this.started, since, owesBlind }));
     if (this.session) this.session.game.players[i].name = name; // an open seat is never in the hand
     this._toast(`${name} joined the table`);
     this._bind(c, i);
@@ -863,6 +907,8 @@ export class Room {
     if (st.vacate) return;
     const name = st.name;
     const victim = st.connId !== null ? this.clients.get(st.connId) : null;
+    const ip = (victim && victim.conn.ip) ?? st.ip ?? null;
+    if (ip !== null && ip !== undefined) this.bans.set(ip, this.now() + TIMING.KICK_BAN_MS); // no coming straight back as a newcomer
     st.token = null; // revoked: the old link no longer opens this seat
     st.connId = null;
     if (!this.started) Object.assign(st, seatRecord('open', OPEN_NAME));
@@ -995,7 +1041,8 @@ export class Room {
         p.buyIn = null;
         p.rebuys = 0;
         const amount = this._buyIn(i);
-        p.stack = amount;
+        if (st.owesBlind) st.reserved += amount; // waits for the big blind (below)
+        else p.stack = amount;
         st.buyIns += amount;
         st.pendingJoin = false;
         this.ledger.buyIns += amount;
@@ -1007,13 +1054,13 @@ export class Room {
           st.reserved += p.stack;
           p.stack = 0;
           changed = true;
-        } else if (!st.sittingOut && st.reserved > 0) {
+        } else if (!st.sittingOut && st.reserved > 0 && !st.owesBlind) {
           p.stack += st.reserved;
           st.reserved = 0;
           changed = true;
         }
       }
-      if (this.options.autoRebuy && !st.sittingOut && p.stack <= 0 && st.reserved <= 0) {
+      if (this.options.autoRebuy && !st.sittingOut && p.stack <= 0 && st.reserved <= 0 && !st.pendingJoin) {
         const amount = this._buyIn(i);
         p.stack = amount;
         p.rebuys++;
@@ -1023,7 +1070,54 @@ export class Room {
         changed = true;
       }
     });
+    if (this._seatWaitingPlayers()) changed = true;
     return changed;
+  }
+
+  /**
+   * Cash players back from sitting out (or new to a game under way) who missed a blind are dealt in when the big
+   * blind reaches their seat, so sitting out around the blinds never saves chips. If the table cannot play without
+   * them (fewer than two stacks, or nobody connected dealt in) they come in at once: there is no blind to dodge.
+   */
+  _seatWaitingPlayers() {
+    const g = this.session.game;
+    const waiting = [];
+    this.seats.forEach((st, i) => {
+      if (isPerson(st) && st.owesBlind && !st.sittingOut && !st.vacate && st.reserved > 0 && g.players[i].stack <= 0) waiting.push(i);
+    });
+    if (!waiting.length) return false;
+    const active = g.players.map((p) => p.stack > 0);
+    const playing = this.seats.some((st, i) => isPerson(st) && st.connId !== null && !st.sittingOut && !st.vacate && active[i]);
+    const free = active.filter(Boolean).length < 2 || !playing;
+    let changed = false;
+    for (const i of waiting) {
+      const trial = active.slice();
+      trial[i] = true;
+      const next = g.previewBlinds(trial);
+      if (!free && !(next && next.bb === i)) continue;
+      const st = this.seats[i];
+      g.players[i].stack += st.reserved;
+      st.reserved = 0;
+      st.owesBlind = false;
+      active[i] = true;
+      changed = true;
+    }
+    return changed;
+  }
+
+  /**
+   * After a cash deal: a seated person who was not dealt in owes a blind when the big blind passed their seat, or
+   * when theirs was the dead small blind. They come back with the big blind (_seatWaitingPlayers).
+   */
+  _markMissedBlinds(prev, h) {
+    const g = this.session.game;
+    const n = this.seats.length;
+    const owe = (i) => {
+      const st = this.seats[i];
+      if (isPerson(st) && !st.vacate && !g.players[i].inHand) st.owesBlind = true;
+    };
+    if (prev && prev.bb >= 0 && h.bb >= 0 && prev.bb !== h.bb) for (let i = (prev.bb + 1) % n; i !== h.bb; i = (i + 1) % n) owe(i);
+    if (h.sb < 0 && g.lastBlinds && g.lastBlinds.sbSeat >= 0) owe(g.lastBlinds.sbSeat);
   }
 
   _buyIn(i) {
@@ -1062,8 +1156,10 @@ export class Room {
     }
     if (changed) this._broadcastInfo();
     const levelBefore = s.levelInfo ? s.levelInfo.level : null;
+    const prevHand = s.hand || null;
     try {
       s.startHand();
+      if (this.mode === 'cash') this._markMissedBlinds(prevHand, s.hand);
     } catch (err) {
       this.log('could not deal', err && err.message);
       this.waiting = true;

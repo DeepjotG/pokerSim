@@ -61,9 +61,11 @@ export const LIMITS = Object.freeze({
   maxBody: 64 * 1024, // POST /api/rooms body (bytes)
   maxRooms: 100, // rooms per server
   maxSeats: 9,
-  maxSpectators: 16, // per room (clients without a seat, including those still choosing a name)
+  maxSpectators: 16, // per room (clients watching without a seat; those still choosing a name are not counted)
   socketsPerIp: 20,
+  maxSockets: 400, // WebSockets per server
   createsPerMinute: 10, // room creations per IP
+  roomsPerIp: 5, // live (not finished) rooms created from one IP
   messagesPerWindow: 60, // per socket ...
   messageWindowMs: 10_000, // ... per 10 s (excess -> error, then close 1008)
   maxBadMessages: 20, // malformed messages before the socket is closed (1008)

@@ -68,7 +68,7 @@ function manualScheduler(start = 1_000_000) {
 // ------------------------------------------------------------------ privacy checker
 
 const FORBIDDEN_KEYS = new Set(['reason', 'mix', 'tag', 'advice', 'grade', 'graded', 'seed', 'deck', 'rng', 'evRng', 'drillDepth', 'saveState']);
-const INFO_SEAT_KEYS = new Set(['seat', 'kind', 'name', 'connected', 'sittingOut', 'away', 'leaving', 'botId', 'avatar', 'short', 'style', 'tier']);
+const INFO_SEAT_KEYS = new Set(['seat', 'kind', 'name', 'connected', 'sittingOut', 'away', 'leaving', 'waitingForBB', 'botId', 'avatar', 'short', 'style', 'tier']);
 const BOT_TYPE_KEYS = ['botId', 'avatar', 'short', 'style', 'tier'];
 
 function walk(x, path, fn) {
@@ -767,13 +767,18 @@ test('timeouts: auto check/fold, two in a row sit a cash player out (chips reser
   const hn2 = T.room.session.hand.number;
   run(T, () => T.room.session.hand.number >= hn2 + 3);
   assert.equal(ann.conn.all('yourTurn').length, 2);
-  // back: dealt in from the next hand, with the same chips
+  // back: the big blind passed her while she was out, so she is dealt in when it reaches her seat, with the same chips
   ann.say({ t: 'sitOut', on: false });
   assert.equal(host.conn.last('room').info.seats[1].sittingOut, false);
+  assert.equal(T.room.seats[1].owesBlind, true);
+  assert.equal(host.conn.last('room').info.seats[1].waitingForBB, true);
   const hn3 = T.room.session.hand.number;
-  run(T, () => T.room.session.hand.number > hn3);
-  assert.equal(T.room.session.game.players[1].inHand, true);
+  run(T, () => T.room.session.game.players[1].inHand);
+  const back = T.room.session.hand;
+  assert.ok(back.number - hn3 <= 3, `back within one orbit (${back.number - hn3} hands)`);
+  assert.equal(back.bb, 1, 'she comes back in the big blind');
   assert.equal(T.room.seats[1].reserved, 0);
+  assert.equal(T.room.seats[1].owesBlind, false);
   assert.equal(p1.stack + p1.contributed, reserved);
   healthy(T);
 });
@@ -912,7 +917,7 @@ test('Sit & Go to completion: unfilled seats removed, eliminations, busted human
   for (const p of [host, ann, bob, late]) assert.equal(p.conn.closed && p.conn.closed.code, CLOSE.ROOM_CLOSED);
 });
 
-test('cash seats: join mid-game (dealt in next hand), leave and kick between hands, sit out and back, the ledger balances', () => {
+test('cash seats: join mid-game (dealt in on the big blind), leave and kick between hands, sit out and back, the ledger balances', () => {
   const T = makeTable({ seats: [HOST, OPEN, OPEN, OPEN, bot('callbot'), bot('callbot')], options: { timer: 30 }, cfg: { startingStack: 500, smallBlind: 5, bigBlind: 10 }, seed: 11 });
   const host = new Player(T, 'Hana', 1);
   host.connect(T.room.hostToken);
@@ -932,18 +937,20 @@ test('cash seats: join mid-game (dealt in next hand), leave and kick between han
   host.say({ t: 'start' });
   assert.equal(T.room.ledger.buyIns, 4 * 500);
 
-  // Bob arrives during hand 2: seated now, dealt in from the next hand
+  // Bob arrives during hand 2: seated now, dealt in when the big blind reaches his seat (no free hands)
   run(T, () => T.room.session.hand && T.room.session.hand.number === 2 && !T.room.session.isHandOver());
   const bob = new Player(T, 'Bob', 4);
   bob.connect();
   run(T, () => bob.seat >= 0);
   assert.equal(bob.seat, 2);
   assert.equal(T.room.seats[2].pendingJoin, true);
+  assert.equal(T.room.seats[2].owesBlind, true);
   assert.equal(T.room.session.game.players[2].inHand, false);
   assert.equal(T.room.session.game.players[2].name, 'Bob');
-  run(T, () => T.room.session.hand.number === 3);
   const g = T.room.session.game;
-  assert.equal(g.players[2].inHand, true);
+  run(T, () => g.players[2].inHand);
+  assert.ok(T.room.session.hand.number <= 2 + 6, `dealt in within one orbit (hand ${T.room.session.hand.number})`);
+  assert.equal(T.room.session.hand.bb, 2, 'Bob comes in on the big blind');
   assert.equal(g.players[2].stack + g.players[2].contributed, 500);
   assert.equal(T.room.seats[2].buyIns, 500);
   assert.equal(T.room.ledger.buyIns, T.room.seats.reduce((a, st) => a + st.buyIns, 0), 'every buy-in is on the ledger');
@@ -971,7 +978,8 @@ test('cash seats: join mid-game (dealt in next hand), leave and kick between han
   assert.equal(back.log[0].t, 'needName');
 
   // Cleo takes the free seat; then sits out (chips reserved) and comes back
-  const cleo = new Player(T, 'Cleo', 5, { stayAway: true });
+  // Cleo only checks or folds: she keeps her chips for the sit-out below
+  const cleo = new Player(T, 'Cleo', 5, { stayAway: true, play: (L) => ({ type: L.toCall > 0 ? 'fold' : 'check' }) });
   cleo.connect();
   run(T, () => cleo.seat >= 0);
   assert.equal(cleo.seat, 1);
@@ -982,10 +990,10 @@ test('cash seats: join mid-game (dealt in next hand), leave and kick between han
   assert.equal(g.players[1].inHand, false);
   assert.ok(T.room.seats[1].reserved > 0);
   assert.equal(cleo.conn.last('hand').state.seats[1].stack, T.room.seats[1].reserved);
+  assert.equal(T.room.seats[1].owesBlind, true, 'her small blind went dead while she sat out');
   cleo.say({ t: 'sitOut', on: false });
-  hn = T.room.session.hand.number;
-  run(T, () => T.room.session.hand.number > hn);
-  assert.equal(g.players[1].inHand, true);
+  run(T, () => g.players[1].inHand);
+  assert.equal(T.room.session.hand.bb, 1, 'back on the big blind');
   assert.equal(T.room.seats[1].reserved, 0);
 
   // the host removes Bob: closed with 4001, token revoked, the seat opens after the hand, chips cashed out
@@ -1013,13 +1021,175 @@ test('cash seats: join mid-game (dealt in next hand), leave and kick between han
   hn = T.room.session.hand.number;
   run(T, () => T.room.session.hand.number > hn + 1);
   assert.equal(g.players[0].inHand, false);
+  const hostOwes = T.room.seats[0].owesBlind;
   host.say({ t: 'sitOut', on: false });
   hn = T.room.session.hand.number;
-  run(T, () => T.room.session.hand.number > hn);
-  assert.equal(g.players[0].inHand, true);
+  run(T, () => g.players[0].inHand);
+  if (hostOwes) assert.equal(T.room.session.hand.bb, 0, 'the host comes back on the big blind');
+  else assert.equal(T.room.session.hand.number, hn + 1);
   const a = T.room.chipAudit();
   assert.ok(a.ok);
   assert.equal(a.inPlay + a.reserved, a.buyIns - a.cashOuts);
+  healthy(T);
+});
+
+/** Watch seat `i` at every deal: was it owing a blind just before, and is it dealt in / posting? */
+function watchEntries(T, i, onDeal = () => {}) {
+  const stats = { hands: 0, dealt: 0, posted: 0, owedEntries: 0, badEntries: 0 };
+  const deal = T.room._deal;
+  let last = 0;
+  let owed = false; // the seat owed a blind after some earlier deal and has not been dealt in since
+  T.room._deal = (...a) => {
+    const out = deal(...a);
+    const h = T.room.session && T.room.session.hand;
+    if (out && h && h.number !== last) {
+      last = h.number;
+      stats.hands++;
+      if (T.room.session.game.players[i].inHand) {
+        stats.dealt++;
+        if (h.sb === i || h.bb === i) stats.posted++;
+        if (owed) {
+          stats.owedEntries++;
+          if (h.bb !== i) stats.badEntries++;
+        }
+        owed = false;
+      }
+      if (T.room.seats[i].owesBlind) owed = true;
+      onDeal(h);
+    }
+    return out;
+  };
+  return stats;
+}
+
+const checkFold = (L) => ({ type: L.toCall > 0 ? 'fold' : 'check' });
+
+test('blind dodging: sitting out exactly when a blind is due saves nothing (she is never dealt in again for free)', () => {
+  const T = makeTable({ seats: [HOST, OPEN, OPEN, bot('callbot'), bot('callbot')], options: { timer: 30 }, cfg: { startingStack: 1000, smallBlind: 5, bigBlind: 10 }, seed: 21 });
+  const host = new Player(T, 'Hana', 1, { play: checkFold });
+  host.connect(T.room.hostToken);
+  const ann = new Player(T, 'Ann', 2, { play: checkFold, stayAway: true });
+  ann.connect();
+  run(T, () => ann.seat === 1);
+  const bob = new Player(T, 'Bob', 3, { play: checkFold });
+  bob.connect();
+  run(T, () => bob.seat === 2);
+  // the dodger reads the coming hand's blinds and sits out whenever she would post one
+  const stats = watchEntries(T, 1, () => {
+    const active = T.room.seats.map((st, k) => k === 1 || (st.kind !== 'open' && !st.sittingOut));
+    const next = T.room.session.game.previewBlinds(active);
+    const due = next && (next.sb === 1 || next.bb === 1);
+    if (due !== T.room.seats[1].sittingOut) ann.say({ t: 'sitOut', on: due });
+  });
+  const bobStats = watchEntries(T, 2);
+  host.say({ t: 'start' });
+  run(T, () => stats.hands >= 150);
+  assert.equal(stats.badEntries, 0);
+  assert.ok(stats.dealt <= 5, `dealt into ${stats.dealt} hands (only before her first missed blind)`);
+  assert.equal(bobStats.dealt, 150, 'the honest player plays every hand');
+  assert.ok(bobStats.posted >= 2 * Math.floor(150 / 4) - 2, `Bob posted ${bobStats.posted} blinds`);
+  healthy(T);
+});
+
+test('sitting out at random: every return after a missed blind is on the big blind, and honest breaks cost at most an orbit', () => {
+  const T = makeTable({ seats: [HOST, OPEN, bot('callbot'), bot('tag'), bot('callbot')], options: { timer: 30 }, cfg: { startingStack: 5000, smallBlind: 5, bigBlind: 10 }, seed: 5 });
+  const host = new Player(T, 'Hana', 1, { play: checkFold });
+  host.connect(T.room.hostToken);
+  const ann = new Player(T, 'Ann', 2, { play: checkFold, stayAway: true });
+  ann.connect();
+  run(T, () => ann.seat === 1);
+  const rng = new RNG(99);
+  let waitStart = null;
+  let longestWait = 0;
+  const stats = watchEntries(T, 1, (h) => {
+    const st = T.room.seats[1];
+    if (!st.sittingOut && !T.room.session.game.players[1].inHand) waitStart ??= h.number;
+    else if (waitStart !== null) {
+      longestWait = Math.max(longestWait, h.number - waitStart);
+      waitStart = null;
+    }
+    if (rng.next() < 0.2) ann.say({ t: 'sitOut', on: !st.sittingOut });
+  });
+  host.say({ t: 'start' });
+  run(T, () => stats.hands >= 250);
+  assert.ok(stats.owedEntries >= 5, `the rule was exercised (${stats.owedEntries} returns after a missed blind)`);
+  assert.equal(stats.badEntries, 0, 'never back for free');
+  assert.ok(longestWait <= 5, `back within one orbit of asking (longest wait ${longestWait} hands)`);
+  healthy(T);
+});
+
+test('waiting for the big blind never stalls a table: with nobody else playing, a newcomer comes straight in', () => {
+  const T = makeTable({ seats: [HOST, OPEN, bot('callbot'), bot('callbot')], options: { timer: 30 }, cfg: { startingStack: 1000 }, seed: 8 });
+  const host = new Player(T, 'Hana', 1, { play: checkFold });
+  host.connect(T.room.hostToken);
+  host.say({ t: 'start' });
+  run(T, () => T.room.session.handsPlayed >= 3);
+  host.say({ t: 'sitOut', on: true });
+  run(T, () => T.room.waiting);
+  const hn = T.room.session.hand.number;
+  const ann = new Player(T, 'Ann', 2, { play: checkFold });
+  ann.connect();
+  run(T, () => T.room.session.game.players[1].inHand);
+  assert.equal(T.room.session.hand.number, hn + 1, 'dealt in at once: there was no game to dodge blinds in');
+  assert.equal(T.room.seats[1].owesBlind, false);
+  healthy(T);
+});
+
+test('a removed player cannot come back from the same address for a while; idle newcomers never keep friends from a seat', () => {
+  const T = makeTable({ seats: [HOST, OPEN, OPEN, bot('callbot')], options: { timer: 30 }, seed: 4 });
+  const host = new Player(T, 'Hana', 1);
+  host.connect(T.room.hostToken);
+  const at = (label, ip) => {
+    const c = new FakeConn(T, label);
+    c.ip = ip;
+    c.hello();
+    return c;
+  };
+  const named = (c) => c.log.some((m) => m.t === 'needName');
+  const troll = at('Troll', '10.0.0.5');
+  assert.ok(named(troll));
+  troll.say({ t: 'join', name: 'Troll' });
+  assert.equal(troll.seat, 1);
+  host.say({ t: 'kick', seat: 1 });
+  assert.equal(troll.closed.code, CLOSE.KICKED);
+  // straight back from the same address: refused before taking a seat
+  const again = at('Troll-again', '10.0.0.5');
+  assert.equal(again.last('error').code, 'kicked');
+  assert.equal(again.closed.code, CLOSE.KICKED);
+  assert.equal(T.room.seats[1].kind, 'open');
+  // someone else is welcome
+  const ann = at('Ann', '10.0.0.6');
+  ann.say({ t: 'join', name: 'Ann' });
+  assert.equal(ann.seat, 1);
+  // the ban lapses
+  T.sch.advance(TIMING.KICK_BAN_MS);
+  const later = at('Troll-later', '10.0.0.5');
+  assert.ok(named(later) && !later.closed);
+  later.drop();
+
+  // sixteen connections that never choose a name do not count as spectators ...
+  const idle = Array.from({ length: LIMITS.maxSpectators }, (_, k) => at(`idle${k}`, '10.0.0.9'));
+  assert.ok(idle.every((c) => named(c) && !c.closed));
+  assert.equal(T.room.info.spectators, 0);
+  // ... so a friend still reaches the open seat
+  const friend = at('Friend', '10.0.0.7');
+  assert.ok(named(friend));
+  friend.say({ t: 'join', name: 'Friend' });
+  assert.equal(friend.seat, 2);
+  // after PENDING_MS they become spectators (the table is full now): watching, still connected
+  T.sch.advance(TIMING.PENDING_MS);
+  assert.equal(T.room.info.spectators, LIMITS.maxSpectators);
+  assert.ok(idle.every((c) => !c.closed));
+  // no seat and no place to watch: refused
+  const late = at('Late', '10.0.0.8');
+  assert.equal(late.last('error').code, 'room_full');
+  assert.equal(late.closed.code, CLOSE.ROOM_FULL);
+  // a newcomer who still has not chosen a name when places run out is let go after PENDING_MS
+  host.say({ t: 'kick', seat: 2 });
+  const slow = at('Slow', '10.0.0.10');
+  assert.ok(named(slow));
+  T.sch.advance(TIMING.PENDING_MS);
+  assert.equal(slow.closed && slow.closed.code, CLOSE.ROOM_FULL);
   healthy(T);
 });
 
@@ -1327,8 +1497,8 @@ test('room lifecycle: idle and empty rooms expire, destroy closes every connecti
   let destroyed = 0;
   T.room.onDestroy = () => destroyed++;
   const t0 = T.sch.now;
-  assert.equal(T.room.expired(t0 + TIMING.EMPTY_ROOM_MS - 1), false);
-  assert.equal(T.room.expired(t0 + TIMING.EMPTY_ROOM_MS), true, 'nobody ever came');
+  assert.equal(T.room.expired(t0 + TIMING.UNSTARTED_EMPTY_MS - 1), false);
+  assert.equal(T.room.expired(t0 + TIMING.UNSTARTED_EMPTY_MS), true, 'nobody ever came: a table that never started goes after 2 minutes');
   const host = new Player(T, 'Hana', 1);
   host.connect(T.room.hostToken);
   assert.equal(T.room.expired(t0 + TIMING.EMPTY_ROOM_MS), false, 'somebody is here');

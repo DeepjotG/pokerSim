@@ -7,7 +7,7 @@ import http from 'node:http';
 import net from 'node:net';
 import { startServer, publicPath } from '../scripts/serve.js';
 import { originAllowed } from '../src/net/server.js';
-import { PROTOCOL_VERSION, CLOSE } from '../src/net/protocol.js';
+import { PROTOCOL_VERSION, CLOSE, LIMITS } from '../src/net/protocol.js';
 import { RNG } from '../src/core/rng.js';
 
 const FORBIDDEN_KEYS = new Set(['reason', 'mix', 'tag', 'advice', 'grade', 'graded', 'seed', 'deck', 'rng', 'evRng']);
@@ -418,6 +418,40 @@ test('limits: room creations per minute, sockets per IP, message rate, malformed
     await waitFor(() => last.closed, 5000, 'closed by the shutdown');
   } finally {
     if (s2.listening) await new Promise((resolve) => s2.close(resolve));
+  }
+});
+
+test('room creation: a concurrent burst cannot beat the limits, and other addresses can still create tables', async () => {
+  const s3 = await startServer(0, { host: '127.0.0.1', mp: { log: null, pingInterval: 0, room: { pace: 0 } } });
+  const p3 = s3.address().port;
+  const body = JSON.stringify(TABLE);
+  // headers now, body 100 ms later (a slow uplink): every request is admitted before any body arrives
+  const slowPost = (localAddress = '127.0.0.1') =>
+    new Promise((resolve) => {
+      const req = http.request({ host: '127.0.0.1', port: p3, path: '/api/rooms', method: 'POST', localAddress, headers: { Connection: 'close', 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) } }, (res) => {
+        res.resume();
+        res.on('end', () => resolve(res.statusCode));
+      });
+      req.on('error', () => resolve('error'));
+      req.flushHeaders();
+      setTimeout(() => req.end(body), 100);
+    });
+  try {
+    const codes = await Promise.all(Array.from({ length: 40 }, () => slowPost()));
+    const created = codes.filter((c) => c === 201).length;
+    assert.equal(created, LIMITS.roomsPerIp, `one address created ${created} tables`);
+    assert.equal(codes.filter((c) => c === 429).length, 40 - LIMITS.roomsPerIp);
+    assert.equal(s3.mp.rooms.size, LIMITS.roomsPerIp);
+    // a refused request gives its per-minute slot back; a different address is unaffected
+    assert.equal(await slowPost('127.0.0.2'), 201, 'another address can still create a table');
+    // a table that never started closes 2 minutes after it was left empty; one that started waits 15
+    const fresh = [...s3.mp.rooms.values()];
+    for (const room of fresh) room.emptySince -= 2 * 60_000 + 1;
+    s3.mp.collect();
+    assert.equal(s3.mp.rooms.size, 0, 'abandoned, never-started tables are collected after 2 minutes');
+    assert.equal(await slowPost(), 201, 'the address can create again once its tables are gone');
+  } finally {
+    await new Promise((resolve) => s3.close(resolve));
   }
 });
 
