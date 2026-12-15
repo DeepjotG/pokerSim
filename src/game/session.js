@@ -152,6 +152,10 @@ export class Session {
     this.places = []; // tournament: [{seat, place, hand}] in order of elimination
     this.over = false;
     this.handsPlayed = 0;
+    // Multiplayer: every human seat, and an optional explicit hero seat (cfg.hero, the host; default the first human).
+    // Bots read the hero lazily (publicView.hero / ctx.hero), so setting it here is in time for them.
+    this.humans = cfg.seats.map((st, i) => (st.human ? i : -1)).filter((i) => i >= 0);
+    if (Number.isInteger(cfg.hero) && cfg.seats[cfg.hero] && cfg.seats[cfg.hero].human) this.hero = cfg.hero;
   }
 
   /**
@@ -298,6 +302,35 @@ export class Session {
     return this.hero >= 0 && this.toAct === this.hero;
   }
 
+  /** Is `seat` played by a person (multiplayer: the host or a guest; single-player: the hero)? */
+  isHumanSeat(seat) {
+    if (!Number.isInteger(seat) || seat < 0 || seat >= this.game.players.length) return false;
+    return Array.isArray(this.humans) ? this.humans.includes(seat) : seat === this.hero;
+  }
+
+  /**
+   * Apply an action for any human seat (multiplayer); humanAct(a) is the same for the hero. Validated by the engine:
+   * throws on an illegal action and leaves the hand untouched. 'bet' is an alias of 'raise' (amount = raise-to
+   * total); 'allin' raises to the maximum, or calls / checks when a raise is impossible.
+   */
+  actAs(seat, action, extra = {}) {
+    if (!this.isHumanSeat(seat) || this.toAct !== seat) throw new Error('It is not your turn');
+    if (!action || typeof action.type !== 'string') throw new Error('Unknown action');
+    const view = this.game.viewFor(seat);
+    const L = view.legal;
+    let a = action;
+    if (action.type === 'bet') a = { ...action, type: 'raise' };
+    else if (action.type === 'allin') a = L.canRaise ? { type: 'raise', amount: L.maxRaiseTo } : { type: L.toCall > 0 ? 'call' : 'check' };
+    if (a.type === 'raise' && !Number.isFinite(Number(a.amount))) throw new Error('A raise needs an amount');
+    if (a.type !== 'raise') a = { type: a.type };
+    else a = { type: 'raise', amount: Math.round(Number(a.amount)) };
+    const event = this.game.act(a);
+    const rec = { seat, street: view.street, action: a, event, human: true, ...extra };
+    this.decisions.push(rec);
+    if (this.game.hand.finished) this._finishHand();
+    return rec;
+  }
+
   isHandOver() {
     return !this.game.hand || this.game.hand.finished;
   }
@@ -406,6 +439,9 @@ export class Session {
       const alive = g.players.filter((p) => p.stack > 0).length;
       if (alive <= 1 || (this.hero >= 0 && g.players[this.hero].stack <= 0 && this.cfg.stopWhenHeroBusts !== false)) this.over = true;
     }
+    // Multiplayer cash (cfg.externalRebuys): the room manages rebuys, open seats and sitting out between hands, so the
+    // session is never over just because fewer than two players have chips right now.
+    if (this.mode === 'cash' && this.cfg.externalRebuys) this.over = false;
     if (this.mode === 'tournament') {
       const busted = g.players.filter((p) => p.stack <= 0 && !this.places.some((x) => x.seat === p.id));
       // Players busting on the same hand: the one who started it with more chips places higher. Equal starting
