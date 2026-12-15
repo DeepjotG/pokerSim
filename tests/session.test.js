@@ -83,6 +83,30 @@ const scripted = () => ({
   },
 });
 
+/**
+ * Tournament places (TDA): of the players who bust on the same hand, the one who started it with more chips places
+ * higher; equal starting stacks tie, share the group's best place ("1, 2, 2, 4" ranking, `tied` = group size) and
+ * split the prizes of the places the group covers. Payouts add up to the prize pool.
+ */
+function assertPlaces(s, n) {
+  const st = s.standings();
+  assert.equal(st.length, n, 'every place is recorded');
+  const start = (x) => s.history.find((r) => r.number === x.hand).startStacks[x.seat];
+  for (const x of st) {
+    assert.equal(x.place, 1 + st.filter((y) => y.place < x.place).length, `${x.name}: place ${x.place} = 1 + players above`);
+    const group = st.filter((y) => y.place === x.place);
+    assert.equal(x.tied || 1, group.length, `${x.name}: tied count on place ${x.place}`);
+    for (const y of group) {
+      assert.equal(y.hand, x.hand, 'tied players busted on the same hand');
+      assert.equal(start(y), start(x), 'tied players started that hand with the same stack');
+      assert.ok(Math.abs(y.prize - x.prize) < 1e-12, 'tied players are paid the same');
+    }
+    for (const y of st) if (x.place > 1 && y.place > 1 && y.hand === x.hand && start(y) > start(x)) assert.ok(y.place < x.place, 'the bigger starting stack places higher');
+  }
+  assert.ok(Math.abs(st.reduce((a, x) => a + x.prize, 0) - 1) < 1e-12, 'payouts add up');
+  return st;
+}
+
 test('tournament: blinds rise, players bust, places and payouts add up', () => {
   const s = new Session(
     { mode: 'tournament', seats: seats(6), startingStack: 300, handsPerLevel: 3, seed: 11 },
@@ -96,9 +120,11 @@ test('tournament: blinds rise, players bust, places and payouts add up', () => {
     assert.equal(chips, 1800, 'chips are conserved in a tournament');
   }
   assert.ok(s.over);
-  const st = s.standings();
-  assert.deepEqual(st.map((x) => x.place), [1, 2, 3, 4, 5, 6]);
-  assert.ok(Math.abs(st.reduce((a, x) => a + x.prize, 0) - 1) < 1e-12);
+  const st = assertPlaces(s, 6);
+  // everyone is all-in on hand 1 with the same 300 chips: the five losers tie for 2nd and share the 2nd-6th prizes
+  // (this test expected 2, 3, 4, 5, 6 by seat number before the tie rule)
+  assert.deepEqual(st.map((x) => x.place), [1, 2, 2, 2, 2, 2]);
+  assert.ok(st.slice(1).every((x) => x.tied === 5 && Math.abs(x.prize - 0.07) < 1e-12), '(35% + 0 + 0 + 0 + 0) / 5 each');
 });
 
 test('session tracker: c-bet, 3-bet and steal stats are counted', () => {
@@ -318,7 +344,8 @@ test('a hand that posting alone ends is closed: places stay complete, no stuck s
     }
     assert.ok(s.over, `seed ${seed}: the tournament finishes`);
     assert.equal(s.places.length, 9, `seed ${seed}: every place is recorded`);
-    assert.deepEqual(s.standings().map((x) => x.place), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    // places 1..9, except that equal stacks busting on the same hand tie (was: always 1..9, ties broken by seat)
+    assertPlaces(s, 9);
   }
   assert.ok(postingEnded > 0, 'the scenario actually happened');
 });

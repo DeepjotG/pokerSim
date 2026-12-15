@@ -144,23 +144,32 @@ function bestFive(cards) {
   return cards.slice(0, 5);
 }
 
-/** Side pots from the chips already in the middle (bets still out are not split yet). */
+/**
+ * Side pots from the chips already in the middle (bets still out are not split yet). Dead money (a big-blind ante,
+ * seat.dead) sets no level: it belongs to the main pot, as in the engine.
+ */
 function sidePots(seats) {
-  const ps = seats.filter((s) => s.collected > 0);
-  const levels = [...new Set(ps.filter((s) => s.allIn && !s.folded).map((s) => s.collected))].sort((a, b) => a - b);
-  const max = Math.max(0, ...ps.map((s) => s.collected));
+  const live = (s) => s.collected - (s.dead || 0);
+  const ps = seats.filter((s) => live(s) > 0);
+  const levels = [...new Set(ps.filter((s) => s.allIn && !s.folded).map(live))].sort((a, b) => a - b);
+  const max = Math.max(0, ...ps.map(live));
   if (!levels.length || levels[levels.length - 1] < max) levels.push(max);
   const pots = [];
   let prev = 0;
   for (const L of levels) {
     let amount = 0;
-    for (const s of ps) amount += Math.min(s.collected, L) - Math.min(s.collected, prev);
-    const eligible = seats.filter((s) => s.inHand && !s.folded && s.collected >= L).map((s) => s.seat);
+    for (const s of ps) amount += Math.min(live(s), L) - Math.min(live(s), prev);
+    const eligible = seats.filter((s) => s.inHand && !s.folded && live(s) >= L).map((s) => s.seat);
     prev = L;
     if (amount <= 0) continue;
     const last = pots[pots.length - 1];
     if (last && (!eligible.length || last.eligible.join() === eligible.join())) last.amount += amount;
     else pots.push({ amount, eligible });
+  }
+  const dead = seats.reduce((a, s) => a + (s.dead || 0), 0);
+  if (dead > 0) {
+    if (pots.length) pots[0].amount += dead;
+    else pots.push({ amount: dead, eligible: seats.filter((s) => s.inHand && !s.folded).map((s) => s.seat) });
   }
   return pots;
 }
@@ -518,6 +527,7 @@ export function mountTable(root, { controller, getSettings, isFastForward = () =
           stack: preDeal ? s.stack + contributed : s.stack,
           bet,
           collected: preDeal || finished ? 0 : Math.max(0, contributed - (s.bet || 0)),
+          dead: preDeal || finished ? 0 : s.dead || 0,
           inHand: !!s.inHand,
           folded: !!s.folded,
           allIn: preDeal ? false : !!s.allIn,
@@ -864,6 +874,7 @@ export function mountTable(root, { controller, getSettings, isFastForward = () =
         s.stack -= e.amount;
         if (e.kind === 'ante') {
           s.collected += e.amount;
+          if (e.dead) s.dead = (s.dead || 0) + e.amount;
           if (go) flyChips(v.avatarWrap, potAnchor(), e.amount, { duration: 260 });
         } else {
           s.bet += e.amount;
@@ -1058,6 +1069,7 @@ export function mountTable(root, { controller, getSettings, isFastForward = () =
         if (M.seats[i]) {
           M.seats[i].stack = ts.stack;
           M.seats[i].collected = 0;
+          M.seats[i].dead = 0;
           M.seats[i].bet = 0;
         }
       });
@@ -1164,9 +1176,11 @@ export function mountTable(root, { controller, getSettings, isFastForward = () =
       if (!finished) {
         s.bet = ts.bet || 0;
         s.collected = Math.max(0, (ts.contributed || 0) - (ts.bet || 0));
+        s.dead = ts.dead || 0;
       } else {
         s.bet = 0;
         s.collected = 0;
+        s.dead = 0;
       }
       if (ts.cards) {
         // never hide a card that is already shown (showdown / run-out reveals)

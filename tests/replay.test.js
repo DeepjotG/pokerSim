@@ -80,9 +80,10 @@ function checkRecord(rec, { heroSeat = -1, showAll = true } = {}) {
   });
   // final stacks = start + net
   last.seats.forEach((s, i) => assert.equal(s.stack, rec.startStacks[i] + rec.result.net[i], `hand #${rec.number}: final stack of seat ${i}`));
-  // the pot right before the result equals the pots that were awarded
+  // the pot right before the result equals the pots that were awarded, plus an uncalled bet not yet returned by then
+  // (a bet nobody can call goes back when the betting ends, before an all-in run-out deals the rest of the board)
   const before = frames[frames.length - 2];
-  assert.equal(before.pot, sum(rec.result.pots.map((p) => p.amount)) + sum(rec.events.filter((e) => e.type === 'refund').map((e) => e.amount)), `hand #${rec.number}: pot before the award`);
+  assert.equal(before.pot, sum(rec.result.pots.map((p) => p.amount)) + sum(rec.events.filter((e, i) => e.type === 'refund' && i > before.index).map((e) => e.amount)), `hand #${rec.number}: pot before the award`);
   // one frame per action, in order
   const actionFrames = frames.filter((f) => f.event && f.event.type === 'action');
   const actions = rec.events.filter((e) => e.type === 'action');

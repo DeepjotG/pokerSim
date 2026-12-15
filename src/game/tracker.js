@@ -3,8 +3,9 @@
 // Player-tendency stats (the "HUD" numbers real players use). Each is a proportion
 // estimated from a sample, so each carries its count k, its sample size n and a
 // Wilson 95% interval. Definitions follow common tracking-software conventions:
-//   VPIP   voluntarily put money in preflop (call or raise; posting blinds doesn't count)
-//   PFR    raised preflop
+//   VPIP   voluntarily put money in preflop (call or raise; posting blinds doesn't count),
+//          over the hands dealt minus walks (everyone folded to the big blind: no decision)
+//   PFR    raised preflop (same sample as VPIP)
 //   RFI    raised first in, given the pot was unopened when it was their turn (not BB)
 //   Limp   called first in, given the pot was unopened
 //   3Bet   re-raised facing exactly one raise preflop
@@ -30,6 +31,7 @@ import { handClass } from '../core/cards.js';
 
 const COUNTERS = [
   'hands',
+  'walks',
   'vpip',
   'pfr',
   'rfiOpp',
@@ -240,10 +242,15 @@ export class Tracker {
       actedThisStreet.add(p);
     }
 
+    // a walk: everyone folded to the big blind, who never had a decision (left out of the VPIP/PFR sample)
+    const liveAtEnd = game.players.filter((p) => p.inHand && !p.folded);
+    const walkBB = !reachedFlop && liveAtEnd.length === 1 && liveAtEnd[0].id === h.bb && !h.events.some((e) => e.type === 'action' && e.player === h.bb) ? h.bb : -1;
+
     game.players.forEach((p, i) => {
       if (!p.inHand) return;
       const s = this.players[i];
       s.hands++;
+      if (i === walkBB) s.walks++;
       if (vp[i]) s.vpip++;
       if (pf[i]) s.pfr++;
       for (const k of Object.keys(opp)) if (opp[k][i]) s[k]++;
@@ -271,11 +278,13 @@ export class Tracker {
   tendencies(i) {
     const s = this.players[i];
     const prop = (k, n) => ({ k, n, p: n ? k / n : NaN, ci: wilsonInterval(k, n) });
+    const decided = s.hands - (s.walks || 0); // walks gave no preflop decision
     return {
       name: s.name,
       hands: s.hands,
-      vpip: prop(s.vpip, s.hands),
-      pfr: prop(s.pfr, s.hands),
+      walks: s.walks || 0,
+      vpip: prop(s.vpip, decided),
+      pfr: prop(s.pfr, decided),
       rfi: prop(s.rfi, s.rfiOpp),
       limp: prop(s.limp, s.rfiOpp),
       threeBet: prop(s.threeBet, s.threeBetOpp),

@@ -991,7 +991,7 @@ export const BOTS = [
     summary: 'Shoves its whole stack at its first decision of every hand.',
     howToBeat: 'Call with any hand that has more than 50% equity against a random hand heads-up (roughly the top half of hands); the overlay does the maths.',
     params: { vpip: 0.95, pfr: 0.9, jam: 1, pushFoldBB: 25, callMargin: -0.4, sticky: 1 },
-    fingerprint: fp([92, 99], [92, 99], null, [100, 100], { allInRaiseShare: [100, 100] }),
+    fingerprint: fp([92, 100], [92, 100], null, [100, 100], { allInRaiseShare: [100, 100] }),
   },
   {
     id: 'checkfold',

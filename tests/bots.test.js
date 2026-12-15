@@ -810,7 +810,13 @@ test('fingerprints: style orderings hold', async () => {
   };
   order('vpip', ['whale', 'maniac', 'station', 'fish', 'lag', 'tag', 'nitreg', 'nit']);
   order('pfr', ['maniac', 'lag', 'tag', 'fish', 'station']);
-  order('af', ['maniac', 'lag', 'tag', 'fish', 'station']);
+  order('af', ['maniac', 'lag', 'fish', 'station']);
+  order('af', ['maniac', 'tag', 'fish']);
+  // LAG vs TAG: the hand-level standard error of their AF difference is about 1 at 1500 hands, so a strict order is
+  // a coin flip (z = +0.08 on this seed before the bots' random streams were re-derived): LAG must not be
+  // significantly less aggressive than TAG
+  const zAf = (M.lag.af - M.tag.af) / Math.hypot(M.lag.afSE, M.tag.afSE);
+  assert.ok(zAf > -1.96, `af: lag (${M.lag.af.toFixed(2)}) not below tag (${M.tag.af.toFixed(2)}) beyond sampling error (z ${zAf.toFixed(2)})`);
   // bots-design.md also asked for TAG > weak-tight here; on the STT a passive player reaches showdown whenever the
   // field checks behind, so weak-tight's WTSD is not below the TAG's (see CATALOGUE_NOTES) - its fold-to-bet is high
   order('wtsd', ['callbot', 'station', 'fish', 'tag']);

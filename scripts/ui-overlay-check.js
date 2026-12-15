@@ -276,7 +276,9 @@ async function drillFlow(page, W, phone) {
   await page.evaluate(() => window.harness.overlay.open(false));
   // drill at 'fast' speed with a short auto-deal pause, so the chart flash between hands can be observed
   await page.evaluate(() => window.harness.setSettings({ speed: 'fast', autoDealDelay: 900 }));
-  await page.evaluate(() => window.harness.newGame('pushfold', { seed: 31 }));
+  // heads-up, the harness's default drill (the page URL's seats=6 would otherwise apply): every other hand the hero
+  // jams or folds in the small blind, whatever the bots' random choices
+  await page.evaluate(() => window.harness.newGame('pushfold', { seats: 2, seed: 31 }));
   expect(await page.isVisible('#drill .drill-bar'), W, 'drill panel shown in push/fold mode');
   let decisions = 0;
   let sawChart = false;
