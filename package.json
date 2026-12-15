@@ -6,6 +6,7 @@
   "private": true,
   "scripts": {
     "start": "node scripts/serve.js",
+    "host": "HOST=0.0.0.0 node scripts/serve.js",
     "test": "node --test tests/*.test.js",
     "test:ui": "node scripts/ui-smoke.js",
     "test:lobby": "node scripts/ui-lobby-check.js",

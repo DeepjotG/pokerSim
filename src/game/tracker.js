@@ -80,6 +80,13 @@ export class Tracker {
     this.showdowns = []; // { hand, player, cls, hole, line } for hands shown at showdown
   }
 
+  /** A new player took seat i (multiplayer cash): that seat's stats start from scratch under the new name. */
+  resetSeat(i, name) {
+    if (!Number.isInteger(i) || !this.players[i]) return;
+    this.players[i] = blankPlayer(name === undefined || name === null ? this.players[i].name : String(name));
+    this.showdowns = this.showdowns.filter((x) => x.player !== i);
+  }
+
   /** Undo support: scalar counters plus the lengths of the per-hand arrays (they only grow, so truncating restores them). */
   saveState() {
     return {
