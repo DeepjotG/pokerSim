@@ -19,7 +19,7 @@ import { el, clear } from './dom.js';
 import { fmtNum, fmtAmt, fmtSignedAmt, fmtPct, actionText } from './format.js';
 import { avatarEl } from './avatar.js';
 import * as store from './store.js';
-import { icon, miniCards, mixBar, gradeChip, actionLabel, actionKind, evBBOf, num, sortActions } from './hud.js';
+import { icon, miniCards, mixBar, gradeChip, actionLabel, actionKind, evBBOf, num, sortActions, lossOf } from './hud.js';
 import { formatHand } from '../game/handhistory.js';
 import { calcEquity } from '../core/equity.js';
 import { describeScore } from '../core/evaluator.js';
@@ -127,13 +127,10 @@ export function worstGrade(decs) {
   return w;
 }
 
-/** EV lost (bb) summed over decisions. */
+/** EV lost (bb) summed over decisions (plays inside the coach's mix lose nothing: hud.js lossOf). */
 function lostOf(decs) {
   let s = 0;
-  for (const d of decs || []) {
-    const l = d && d.grade ? num(d.grade.evLossBB) : null;
-    if (l !== null && l > 0) s += l;
-  }
+  for (const d of decs || []) s += (d && lossOf(d.grade)) || 0;
   return s;
 }
 
@@ -226,6 +223,14 @@ export function createReview({ controller, getSettings, actions = {}, isVisible 
   };
   const units = () => (settings().units === 'chips' ? 'chips' : 'bb');
   const S = () => C.session;
+  // the hand the table is still running out / showing down (its record exists already): reviewed after 'handEnd'
+  const pendingHand = () => (C.settled === false && S() && S().hand ? S().hand.number : null);
+  const doneHistory = () => {
+    const s = S();
+    if (!s) return [];
+    const p = pendingHand();
+    return p === null ? s.history : s.history.filter((r) => r.number !== p);
+  };
 
   const st = {
     sel: null, // selected hand number (null = latest)
@@ -264,7 +269,7 @@ export function createReview({ controller, getSettings, actions = {}, isVisible 
   function viewRecord(n) {
     const s = S();
     if (!s) return null;
-    const priv = s.history.find((r) => r.number === n);
+    const priv = doneHistory().find((r) => r.number === n);
     if (!priv) return null;
     const reveal = settings().revealFoldedInReview !== false;
     if (reveal) return { rec: priv, reveal: true };
@@ -275,13 +280,13 @@ export function createReview({ controller, getSettings, actions = {}, isVisible 
   }
 
   const decisionsOf = (n) => C.decisions.filter((d) => d.handNumber === n);
-  const typesVisible = () => !(settings().hideBotTypes || (C.settings && C.settings.hideBotTypes)) || (!!S() && S().over);
+  const typesVisible = () => !(settings().hideBotTypes || (C.settings && C.settings.hideBotTypes)) || (!!S() && S().over && C.settled !== false);
 
   function currentSel() {
-    const s = S();
-    if (!s || !s.history.length) return null;
-    if (st.sel != null && s.history.some((r) => r.number === st.sel)) return st.sel;
-    return s.history[s.history.length - 1].number;
+    const hist = doneHistory();
+    if (!hist.length) return null;
+    if (st.sel != null && hist.some((r) => r.number === st.sel)) return st.sel;
+    return hist[hist.length - 1].number;
   }
 
   // ---------------------------------------------------------------- hindsight equity (idle queue)
@@ -494,7 +499,7 @@ export function createReview({ controller, getSettings, actions = {}, isVisible 
     const hero = s.hero;
     const bb = rec.bigBlind;
     const u = units();
-    const nums = s.history.map((r) => r.number);
+    const nums = doneHistory().map((r) => r.number);
     const at = nums.indexOf(n);
     const sec = el('section.ov-sec.ov-rv-hand', { 'data-hand': String(n) });
     const star = isStarred(n);
@@ -560,8 +565,12 @@ export function createReview({ controller, getSettings, actions = {}, isVisible 
 
   function liveSection() {
     const s = S();
-    if (!s || !s.hand || s.isHandOver()) return null;
+    const pending = pendingHand() !== null;
+    if (!s || !s.hand || (s.isHandOver() && !pending)) return null;
     const h = s.hand;
+    // until the table has dealt it, the log stops where the betting ended (an all-in run-out comes later)
+    const runout = h.events.findIndex((e) => e.type === 'allin-runout');
+    const events = pending ? h.events.slice(0, runout >= 0 ? runout : h.events.length).filter((e) => e.type !== 'end') : h.events;
     const state = guard(() => C.tableState());
     if (!state) return null;
     const hero = s.hero;
@@ -571,14 +580,14 @@ export function createReview({ controller, getSettings, actions = {}, isVisible 
     const showGrades = !t || t === 'live' || t === 'afterAct';
     const decs = decisionsOf(h.number);
     const heroIdx = [];
-    h.events.forEach((e, i) => {
+    events.forEach((e, i) => {
       if (e.type === 'action' && e.player === hero) heroIdx.push(i);
     });
     const list = el('ol.ov-tl.is-live');
-    const blinds = h.events.filter((e) => e.type === 'post' && e.kind !== 'ante');
-    const anteSum = h.events.filter((e) => e.type === 'post' && e.kind === 'ante').reduce((x, e) => x + (e.amount || 0), 0);
+    const blinds = events.filter((e) => e.type === 'post' && e.kind !== 'ante');
+    const anteSum = events.filter((e) => e.type === 'post' && e.kind === 'ante').reduce((x, e) => x + (e.amount || 0), 0);
     if (blinds.length) list.append(el('li.ov-tl-street', {}, el('span.ov-tl-sname', {}, 'Preflop'), el('span.ov-muted', {}, [blinds.map((e) => `${e.player === hero ? 'You' : s.game.players[e.player].name} ${e.kind === 'sb' ? 'SB' : 'BB'} ${fmtAmt(e.amount, { bb, units: u })}`).join(', '), anteSum ? `antes ${fmtAmt(anteSum, { bb, units: u })}` : ''].filter(Boolean).join(' · '))));
-    h.events.forEach((e, i) => {
+    events.forEach((e, i) => {
       if (e.type === 'street') list.append(el('li.ov-tl-street', {}, el('span.ov-tl-sname', {}, STREET_LABEL[e.street] || e.street), miniCards(e.board, { size: 'xs' }), el('span.ov-muted', {}, `pot ${fmtAmt(e.pot, { bb, units: u })}`)));
       else if (e.type === 'action') {
         const isHero = e.player === hero;
@@ -593,6 +602,7 @@ export function createReview({ controller, getSettings, actions = {}, isVisible 
     });
     const toAct = state.toAct >= 0 ? state.seats[state.toAct] : null;
     if (toAct) list.append(el('li.ov-tl-note.is-now', {}, toAct.isHero ? 'Your turn' : `${toAct.name} to act…`));
+    else if (pending) list.append(el('li.ov-tl-note.is-now', {}, runout >= 0 ? 'All in: running out the board…' : 'Showdown…'));
     const sec = el('section.ov-sec.ov-rv-live', {}, el('div.ov-rv-head', {}, el('h3.ov-h', {}, `This hand · #${h.number}`, el('span.ov-rv-meta', {}, 'live log, no bot reasoning until the hand is over'))), list);
     return sec;
   }
@@ -600,7 +610,7 @@ export function createReview({ controller, getSettings, actions = {}, isVisible 
   function historySection() {
     const s = S();
     const hero = s.hero;
-    const items = s.history.map((rec) => ({ rec, decs: decisionsOf(rec.number), starred: isStarred(rec.number) }));
+    const items = doneHistory().map((rec) => ({ rec, decs: decisionsOf(rec.number), starred: isStarred(rec.number) }));
     const counts = {
       all: items.length,
       mistakes: items.filter((x) => x.decs.some((d) => d.grade && BAD.has(d.grade.grade))).length,

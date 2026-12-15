@@ -14,6 +14,7 @@
 import { el, clear } from './dom.js';
 import { cardName } from './format.js';
 import { classifyHand } from '../strategy/handinfo.js';
+import { lossOf, lossIsExact } from './hud.js';
 
 const STREET_NAMES = { preflop: 'Preflop', flop: 'Flop', turn: 'Turn', river: 'River' };
 const VERB = { fold: 'folds', check: 'checks', call: 'calls', bet: 'bets', raise: 'raises to' };
@@ -333,8 +334,8 @@ export function mountReplay({ stage, table, controls, controller, getSettings = 
         const g = d.grade;
         const tone = ['mistake', 'blunder'].includes(g.grade) ? 'bad' : g.grade === 'inaccuracy' ? 'warn' : 'good';
         const lbl = { best: 'Best', 'in-mix': 'Good', fine: 'Fine', inaccuracy: 'Inaccuracy', mistake: 'Mistake', blunder: 'Blunder' }[g.grade] || g.grade;
-        const loss = Number(g.evLossBB);
-        ui.grade.append(el('span.grade-chip', { dataset: { tone } }, `${lbl}${Number.isFinite(loss) && loss >= 0.05 ? ` · −${trim(loss)} bb est.` : ''}`));
+        const loss = lossOf(g); // none for a play inside the coach's mix
+        ui.grade.append(el('span.grade-chip', { dataset: { tone } }, `${lbl}${loss !== null && loss >= 0.05 ? ` · −${trim(loss)} bb${lossIsExact(d) ? '' : ' est.'}` : ''}`));
         const top = d.advice && Array.isArray(d.advice.actions) ? [...d.advice.actions].sort((a, b) => (b.freq || 0) - (a.freq || 0))[0] : null;
         if (top) ui.grade.append(el('span.muted', {}, ` coach: ${top.label || top.type}${top.freq != null ? ` ${Math.round(top.freq * 100)}%` : ''}`));
       }

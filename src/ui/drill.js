@@ -12,7 +12,7 @@
 
 import { el, clear } from './dom.js';
 import { fmtNum, fmtPct } from './format.js';
-import { gradeChip, icon, num } from './hud.js';
+import { gradeChip, icon, num, lossOf } from './hud.js';
 import { rangeGrid, classOf, rangeStats } from './heatmap.js';
 import { pushFoldChart } from '../strategy/pushfold.js';
 
@@ -71,6 +71,27 @@ function verdictLook(v) {
   if (v.close) return { tone: 'ok', head: 'Close' };
   if (v.mixed) return { tone: 'ok', head: 'Fine' };
   return v.ok ? { tone: 'good', head: 'Correct' } : { tone: 'bad', head: 'Wrong' };
+}
+
+/**
+ * What the hero did, in the words of the verdict: 'fold' | 'raise' (a raise smaller than all-in) | 'limp' (completing
+ * the small blind; a completion that puts the hero all-in is a jam in all but name) | the spot's verb ('jam' in the SB,
+ * 'call' in the BB). Pure.
+ */
+export function didVerb(v) {
+  if (!v) return '';
+  if (v.chosen === 'fold') return 'fold';
+  if (v.smallRaise) return 'raise';
+  if (v.spot === 'sb' && !v.allIn && (v.chosen === 'call' || v.chosen === 'check')) return 'limp';
+  return v.verb;
+}
+
+/**
+ * At a new decision the last verdict's flashing chart gives way unless it is pinned: for the same depth and seat it
+ * would show the answer, and on a phone it covers the hero's cards whatever the spot. Pure.
+ */
+export function flashGivesWay({ pinned = false, visible = false } = {}) {
+  return !pinned && !!visible;
 }
 
 /** Score of a list of judged decisions [{ ok, evLoss }] (oldest first). */
@@ -207,12 +228,12 @@ export function mountDrill(root, controller, { getSettings } = {}) {
         const chart = chartOf(meta.depth, rec);
         if (!chart) return { pending: true, spot, cls, depth: meta.depth };
         const nv = nashVerdict(chart, spot, cls, d.chosen && d.chosen.type === 'fold');
-        if (nv) v = { ...nv, source: 'nash', spot, cls, depth: meta.depth, chosen: d.chosen ? d.chosen.type : '', smallRaise: !!(d.chosen && d.chosen.type === 'raise' && spot === 'sb' && !isJam(events[idx])) };
+        if (nv) v = { ...nv, source: 'nash', spot, cls, depth: meta.depth, chosen: d.chosen ? d.chosen.type : '', allIn: isJam(events[idx]), smallRaise: !!(d.chosen && d.chosen.type === 'raise' && spot === 'sb' && !isJam(events[idx])) };
       }
     }
     if (!v) {
       const g = d.grade && d.grade.grade;
-      v = g ? { ok: GOOD.has(g), evLoss: num(d.grade.evLossBB), source: 'coach', grade: d.grade, cls: classOf(d.hole), depth: meta ? meta.depth : null, chosen: d.chosen ? d.chosen.type : '' } : { ok: null, source: 'none' };
+      v = g ? { ok: GOOD.has(g), evLoss: lossOf(d.grade), source: 'coach', grade: d.grade, cls: classOf(d.hole), depth: meta ? meta.depth : null, chosen: d.chosen ? d.chosen.type : '' } : { ok: null, source: 'none' };
     }
     st.verdicts.set(d.index, v);
     return v;
@@ -259,7 +280,7 @@ export function mountDrill(root, controller, { getSettings } = {}) {
     return el(`span.drill-stat${cls ? '.' + cls : ''}`, { title: title || null }, el('span.drill-stat-l', {}, label), el('b.drill-stat-v', {}, value), sub ? el('span.drill-stat-s', {}, sub) : null);
   }
 
-  const didText = (v) => (v.chosen === 'fold' ? 'fold' : v.smallRaise ? 'raise' : v.verb);
+  const didText = didVerb;
   const verdictIcon = (look) => (look.tone === 'bad' ? icon('cross', { size: 12, cls: 'drill-ic' }) : look.head === 'Close' ? el('span.drill-ic', { 'aria-hidden': 'true' }, '≈') : icon('check', { size: 12, cls: 'drill-ic' }));
 
   function lastChip(v) {
@@ -290,7 +311,7 @@ export function mountDrill(root, controller, { getSettings } = {}) {
     if (v.source === 'nash') {
       const look = verdictLook(v);
       msgEl.classList.add(look.tone === 'bad' ? 'is-bad' : 'is-good');
-      const did = { fold: 'folded', jam: 'jammed', call: 'called', raise: 'raised' }[didText(v)] || 'played';
+      const did = { fold: 'folded', jam: 'jammed', call: 'called', raise: 'raised', limp: 'limped' }[didText(v)] || 'played';
       const at = num(v.depth) ? ` at ${fmtNum(v.depth, 1)} bb` : '';
       const pos = v.spot === 'sb' ? 'in the SB' : 'in the BB vs a jam';
       const nash = v.mixed ? `Nash mixes it (${v.verb}s ${fmtPct(v.freq)})` : `Nash ${v.freq >= 0.9 ? `${v.verb}s` : 'folds'} it`;
@@ -301,7 +322,7 @@ export function mountDrill(root, controller, { getSettings } = {}) {
       const tail = v.close ? (loss !== null ? `, but only by ${fmtNum(loss, 2)} bb` : '') : !v.ok ? (loss !== null ? ` · cost ${fmtNum(loss, 2)} bb` : '') : ev;
       msgEl.append(
         el(`span.drill-verdict.tone-${look.tone}`, {}, verdictIcon(look), el('b', {}, look.head)),
-        el('span.drill-why', {}, `You ${did} ${v.cls || 'your hand'} ${pos}${at}: ${nash}${tail}${v.smallRaise ? ' · a smaller raise is not part of the jam-or-fold game' : ''}`),
+        el('span.drill-why', {}, `You ${did} ${v.cls || 'your hand'} ${pos}${at}: ${nash}${tail}${v.smallRaise ? ' · a smaller raise is not part of the jam-or-fold game' : didText(v) === 'limp' ? ' · a limp is not part of the jam-or-fold game' : ''}`),
       );
       return;
     }
@@ -391,8 +412,9 @@ export function mountDrill(root, controller, { getSettings } = {}) {
     const d = depth ? `${fmtNum(depth, 1)} bb` : '';
     st.prompt = spot === 'sb' ? `Small blind, ${d}${cls ? ` with ${cls}` : ''}: jam or fold?` : spot === 'bb' ? `Big blind facing a jam, ${d}${cls ? ` with ${cls}` : ''}: call or fold?` : `Your decision${cls ? ` with ${cls}` : ''}`;
     const next = { depth, spot: spot || 'sb', cls };
-    // a flashing chart for the same depth and seat would show the answer to this decision: hide it
-    if (!st.chartPinned && !chartBox.hidden && st.chartFor && (!spot || (st.chartFor.depth === depth && st.chartFor.spot === spot))) hideChart();
+    // the last verdict's flashing chart gives way (same depth and seat: it would show the answer; any spot: on a phone
+    // it covers the hero's cards); a pinned chart follows the new spot below
+    if (flashGivesWay({ pinned: st.chartPinned, visible: !chartBox.hidden })) hideChart();
     st.chartFor = next;
     if (st.chartPinned) showChart(st.chartFor, { flash: false });
     render();

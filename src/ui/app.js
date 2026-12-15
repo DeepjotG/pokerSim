@@ -14,13 +14,16 @@
 import { Controller, SPEED_ORDER, SPEEDS } from './controller.js';
 import { loadSettings, saveSettings, load, save, DEFAULT_SETTINGS } from './store.js';
 import { el, $, clear } from './dom.js';
-import { fmtNum, fmtSignedAmt, cardName, adviceActionText } from './format.js';
+import { fmtNum, fmtSignedAmt, cardName, adviceActionText, gradeInfo } from './format.js';
 import { mountTable } from './table.js';
 import { mountControls } from './controls.js';
 import { resolveKey, isTypingTarget } from './keys.js';
 import { mountToasts } from './toast.js';
 import { mountDialogs } from './dialogs.js';
+import { gradesShowNow, heldFeedback, lossIsExact, lossOf } from './hud.js';
 import { mountReplay } from './replay.js';
+import { shownState, isSettled } from './shown.js';
+import { toastSpot } from './toastspot.js';
 import { BOTS, warmUp } from './bridge.js';
 import { randomSeed } from '../core/rng.js';
 import * as fx from './fx.js';
@@ -128,7 +131,9 @@ let uiSkipping = false;
 let autoTimer = null;
 let lastGraded = -1;
 let gradeToastFor = -1;
+let heldGrades = []; // decisions graded under coach timing 'After the hand' / 'Off': their feedback waits for handEnd
 let pausedForLobby = false;
+let mysteryGame = false; // this game started with the bot types hidden (the results sheet then says who was who)
 let resultsTimer = null;
 let drill = null;
 let drillMod = null; // drill.js once loaded (false when unavailable); preloaded at boot
@@ -162,29 +167,39 @@ const toasts = mountToasts($('#toasts'), {
 
 const toast = (text, kind = 'info') => toasts.show({ kind, text });
 
-// Toasts sit just under the hero's pod when there is room above the dock (or above the phone's Coach sheet),
-// else in the stage's bottom-left corner, so they never cover the hero's cards, stack or the action buttons.
+// Toasts never cover the hero's cards or stack, the bet-sizing panel or the action buttons (toastspot.js decides).
 const toastBox = $('#toasts');
 function placeToasts() {
   if (!toastBox) return;
   const onTable = appEl.dataset.screen === 'table';
   toastBox.classList.toggle('placed', onTable);
+  toastBox.style.top = '';
+  toastBox.style.bottom = '';
   if (!onTable) return;
-  const sr = stage.getBoundingClientRect();
-  let floor = sr.bottom;
-  if (document.body.dataset.ovSheet && overlayIsOpen()) {
-    const or = overlayRoot.getBoundingClientRect();
-    if (or.height > 0) floor = Math.min(floor, or.top);
-  }
-  const hr = table.heroRect();
-  const side = !!hr && floor - hr.bottom < 50 && innerWidth > 640;
-  toastBox.classList.toggle('side', side);
-  toastBox.style.setProperty('--toast-bottom', `${Math.round(Math.max(8, innerHeight - floor + 10))}px`);
-  const x = side ? sr.left + 14 : hr && innerWidth > 640 ? hr.left + hr.width / 2 : sr.left + sr.width / 2;
-  toastBox.style.setProperty('--toast-left', `${Math.round(x)}px`);
+  const sizing = dockRoot.querySelector('.sizing');
+  const zr = sizing && !sizing.hidden ? sizing.getBoundingClientRect() : null;
+  const or = document.body.dataset.ovSheet && overlayIsOpen() ? overlayRoot.getBoundingClientRect() : null;
+  const spot = toastSpot({
+    stage: stage.getBoundingClientRect(),
+    viewport: { width: innerWidth, height: innerHeight },
+    sizingTop: zr && zr.height > 0 ? zr.top : null,
+    sheetTop: or && or.height > 0 ? or.top : null,
+    hero: table.heroRect(),
+    stackHeight: toastBox.offsetHeight,
+    stackWidth: toastBox.offsetWidth,
+  });
+  toastBox.classList.toggle('side', spot.side);
+  if (spot.anchor === 'top') {
+    toastBox.style.top = `${spot.top}px`;
+    toastBox.style.bottom = 'auto';
+  } else toastBox.style.setProperty('--toast-bottom', `${spot.bottom}px`);
+  toastBox.style.setProperty('--toast-left', `${spot.left}px`);
 }
-tableRoot.addEventListener('tablelayout', () => requestAnimationFrame(guard(placeToasts, 'toasts')));
-addEventListener('resize', () => requestAnimationFrame(guard(placeToasts, 'toasts')));
+const placeToastsSoon = () => requestAnimationFrame(guard(placeToasts, 'toasts'));
+tableRoot.addEventListener('tablelayout', placeToastsSoon);
+addEventListener('resize', placeToastsSoon);
+// a toast more or less changes the stack's height (desktop: under the hero or beside)
+if (toastBox && typeof MutationObserver === 'function') new MutationObserver(placeToastsSoon).observe(toastBox, { childList: true });
 
 const controls = mountControls(dockRoot, {
   controller,
@@ -204,6 +219,12 @@ const controls = mountControls(dockRoot, {
     toast,
   },
 });
+
+// the phone's sizing panel opening or closing moves the toasts' floor
+if (typeof MutationObserver === 'function') {
+  const sizingEl = dockRoot.querySelector('.sizing');
+  if (sizingEl) new MutationObserver(placeToastsSoon).observe(sizingEl, { attributes: true, attributeFilter: ['hidden', 'class'] });
+}
 
 const dialogs = mountDialogs($('#modal-root'), {
   getSettings,
@@ -293,15 +314,19 @@ function locks() {
   const out = {};
   const g = currentGame;
   if (controller.spectating) out.allowUndo = 'No take-backs while watching bots.';
-  else if (settings.assistPreset === 'exam') out.allowUndo = 'Exam mode: no take-backs (pick another assist preset in the lobby).';
-  else if (g && g.session && g.session.mode === 'tournament' && g.settings && g.settings.allowUndo === false) out.allowUndo = 'Take-backs are off in this Sit & Go. Start a Practice SNG in the lobby to allow them.';
+  else if (settings.assistPreset === 'exam') {
+    // the Exam promise: no hints, no take-backs, feedback only after each hand
+    out.allowUndo = 'Exam mode: no take-backs (pick another assist preset in the lobby).';
+    out.hints = 'Exam mode: no hints (pick another assist preset in the lobby).';
+    out.coachTiming = 'Exam mode: the coach shows after each hand (pick another assist preset in the lobby).';
+  } else if (g && g.session && g.session.mode === 'tournament' && g.settings && g.settings.allowUndo === false) out.allowUndo = 'Take-backs are off in this Sit & Go. Start a Practice SNG in the lobby to allow them.';
   return out;
 }
 
 // ------------------------------------------------------------------ top bar
 
 function refreshTopbar(state = null) {
-  const st = state || controller.tableState();
+  const st = shownState(state || controller.tableState());
   // pause / speed / sound / HUD / coach
   const paused = !!controller.paused;
   btn.pause.setAttribute('aria-pressed', String(paused));
@@ -322,9 +347,9 @@ function refreshTopbar(state = null) {
   btn.coach.classList.toggle('on', overlayIsOpen());
   // mode chip
   modeChip.textContent = modeText(st);
-  // result chip
-  const r = resultText(st);
-  resultChip.hidden = !r;
+  // result chip (left as it is while the table still shows the end of a hand: the session already counts it)
+  const r = isSettled(st) ? resultText(st) : undefined;
+  if (r !== undefined) resultChip.hidden = !r;
   if (r) {
     resultChip.textContent = r.text;
     resultChip.classList.toggle('pos', r.tone === 'pos');
@@ -436,6 +461,7 @@ function buildMenu() {
     item('New game…', 'Shift+N', () => newGameFlow()),
     item('Restart this table', null, () => restartSameSeed(), { id: 'restart' }),
     item('Rematch (new cards)', null, () => rematch(), { id: 'rematch' }),
+    item('Reveal the bots', null, () => revealFlow(), { id: 'reveal' }),
     el('hr'),
     item('Pause / resume', 'P', () => togglePause(), { phone: true, id: 'pause' }),
     item('Speed: Normal', '[ ]', () => changeSpeed(settings.speed === 'instant' ? -3 : 1), { phone: true, id: 'speed' }),
@@ -492,6 +518,7 @@ function buildMenu() {
     for (const b of items) {
       const id = b.dataset.id;
       if (id === 'restart' || id === 'rematch') b.disabled = !has;
+      if (id === 'reveal') b.hidden = !(has && settings.hideBotTypes);
       if (id === 'pause') {
         b.disabled = !has;
         b.querySelector('.mi-label').textContent = controller.paused ? 'Resume' : 'Pause';
@@ -539,6 +566,11 @@ function afterOverlayChange() {
 }
 
 function hint() {
+  const locked = locks().hints;
+  if (locked) {
+    toast(locked, 'info');
+    return;
+  }
   const st = controller.tableState();
   if (!st || st.phase !== 'hero') {
     toast('Hints are for your own decisions: wait for your turn.', 'info');
@@ -570,6 +602,7 @@ function startGame(game) {
   gradeToastFor = -1;
   uiSkipping = false;
   if (game.settings) setSettings(game.settings);
+  mysteryGame = !!settings.hideBotTypes;
   controller.updateSettings(controllerSettings());
   showTable();
   // the drill panel listens before the game starts: it keys its prompt off the first 'heroTurn', which the
@@ -673,6 +706,7 @@ function showLobby(prefill) {
     pausedForLobby = true;
   }
   appEl.dataset.screen = 'lobby';
+  guard(placeToasts, 'toasts')(); // the lobby keeps its own toast spot
   lobbyRoot.hidden = false;
   if (lobby) {
     try {
@@ -688,10 +722,41 @@ async function newGameFlow() {
   if (dialogs.isOpen()) dialogs.closeAll();
   const s = controller.session;
   if (s && !s.over && s.handsPlayed > 0) {
-    const ok = await dialogs.confirm({ title: 'Leave this table?', text: 'You can come back to it from the lobby until you sit down at a new table.', ok: 'Open the lobby' });
+    const hidden = !!settings.hideBotTypes;
+    const ok = await dialogs.confirm({
+      title: 'Leave this table?',
+      text: `You can come back to it from the lobby until you sit down at a new table.${hidden ? ' Its bots are still a mystery: reveal them before you go?' : ''}`,
+      ok: 'Open the lobby',
+      extra: hidden ? { label: 'Reveal the bots', value: 'reveal' } : null,
+    });
+    if (ok === 'reveal') {
+      revealBots();
+      dialogs.whoWasWho({ lobby: true });
+      return;
+    }
     if (!ok) return;
   }
   showLobby();
+}
+
+/**
+ * Mystery mode: show the bots' types from now on (table avatars, HUD, overlay, review). Called when the session ends
+ * and when the player asks (a cash table never ends by itself). Returns whether anything was hidden.
+ */
+function revealBots() {
+  if (!settings.hideBotTypes) return false;
+  setSettings({ hideBotTypes: false });
+  if (overlay && typeof overlay.refresh === 'function') guard(() => overlay.refresh(), 'overlay')();
+  return true;
+}
+
+/** Menu › Reveal the bots. */
+async function revealFlow() {
+  if (!settings.hideBotTypes || !controller.session) return;
+  const ok = await dialogs.confirm({ title: 'Reveal the bots?', text: 'Their types then show for the rest of this session: at the table, in the HUD and in the overlay.', ok: 'Reveal' });
+  if (!ok) return;
+  revealBots();
+  dialogs.whoWasWho();
 }
 
 function restartSameSeed() {
@@ -802,7 +867,7 @@ function showResults() {
   const standings = s.mode === 'tournament' ? s.standings() : [];
   const hp = standings.find((x) => x.seat === s.hero);
   toasts.clear(); // the results sheet repeats the eliminations and levels; stale toasts would cover it
-  dialogs.gameOver({ standings, heroPlace: hp ? hp.place : null }, { label: currentGame ? currentGame.label : '' });
+  dialogs.gameOver({ standings, heroPlace: hp ? hp.place : null }, { label: currentGame ? currentGame.label : '', mystery: mysteryGame });
 }
 
 // ------------------------------------------------------------------ auto-deal (UI-managed)
@@ -898,6 +963,7 @@ function sayAction(st, e) {
 // ------------------------------------------------------------------ controller events
 
 controller.on('game', guard(() => {
+  heldGrades = [];
   table.setup(controller.tableState());
   controls.render(controller.tableState());
 }, 'game'));
@@ -921,8 +987,16 @@ controller.on('update', guard((u) => {
   table.update(u);
   controls.render(u.state);
   refreshTopbar(u.state);
-  for (const e of u.events || []) {
-    if (e.type === 'street') announce(`${e.street[0].toUpperCase()}${e.street.slice(1)}: ${(e.street === 'flop' ? e.board : e.board.slice(-1)).map(cardName).join(', ')}.`);
+  // streets are announced when the table deals them (an all-in run-out takes a few seconds)
+  const hand = u.state.handNumber;
+  for (const { event: e, at } of u.timeline && u.timeline.length ? u.timeline : (u.events || []).map((event) => ({ event, at: 0 }))) {
+    if (!e || e.type !== 'street') continue;
+    const say = () => {
+      const st = controller.tableState();
+      if (st && st.handNumber === hand) announce(`${e.street[0].toUpperCase()}${e.street.slice(1)}: ${(e.street === 'flop' ? e.board : e.board.slice(-1)).map(cardName).join(', ')}.`);
+    };
+    if (at > 0 && settings.speed !== 'instant') setTimeout(guard(say), at);
+    else say();
   }
 }, 'update'));
 
@@ -954,16 +1028,42 @@ controller.on('graded', guard(({ decision }) => {
   document.title = BASE_TITLE;
   if (!decision) return;
   lastGraded = decision.index;
-  controls.graded(decision);
-  if (decision.grade && (settings.hud || settings.coachTiming === 'afterAct')) {
+  // coach timing 'After the hand' / 'Off': no grade mid-hand (toast, alert or the dock's chip); see releaseHeldGrades
+  const now = gradesShowNow(settings);
+  controls.graded(now ? decision : { ...decision, grade: null });
+  if (!decision.grade) return;
+  if (!now) heldGrades.push(decision);
+  else if (settings.hud || settings.coachTiming === 'afterAct') {
     toasts.grade(decision);
     gradeToastFor = decision.index;
   }
 }, 'graded'));
 
+/**
+ * The end of the hand: the feedback held back under 'After the hand' / 'Off', one toast for the worst decision. It
+ * names the hand, as it may still be up when the next hand starts.
+ */
+function releaseHeldGrades(handNumber) {
+  const decs = heldGrades.filter((d) => d.handNumber === handNumber);
+  heldGrades = [];
+  const fb = heldFeedback(decs, settings);
+  if (!fb) return;
+  const d = fb.decision;
+  const g = d.grade;
+  const info = gradeInfo(g.grade);
+  const bad = ['inaccuracy', 'mistake', 'blunder'].includes(g.grade);
+  const loss = lossOf(g); // none for a play inside the coach's mix
+  const exact = lossIsExact(d);
+  const lossText = loss !== null && loss >= 0.05 ? ` · −${fmtNum(loss, loss < 1 ? 2 : 1)} bb${exact ? '' : ' est.'}` : '';
+  const text = fb.kind === 'grade' || !g.text ? `${info.icon ? `${info.icon} ` : ''}${info.label}${lossText}` : g.text;
+  gradeToastFor = d.index;
+  toasts.show({ kind: !bad ? 'good' : g.grade === 'inaccuracy' ? 'warn' : 'bad', text: `Hand #${handNumber}: ${text}`, retry: bad && controller.canRetry(d.index) ? d.index : null, review: true, key: 'grade' });
+}
+
 controller.on('handEnd', guard(({ record, state }) => {
   controls.handEnd(state, record);
   refreshTopbar();
+  releaseHeldGrades(state.handNumber);
   const r = state && state.result;
   if (r) {
     const winners = (r.pots || []).flatMap((p) => p.winners || []);
@@ -982,6 +1082,7 @@ controller.on('handEnd', guard(({ record, state }) => {
 
 controller.on('gameOver', guard(() => {
   cancelAutoDeal();
+  revealBots(); // Mystery: the session is over, so are the secrets
   controls.render(controller.tableState());
   refreshTopbar();
   clearTimeout(resultsTimer);
@@ -992,6 +1093,7 @@ controller.on('gameOver', guard(() => {
 
 controller.on('restore', guard(({ state }) => {
   cancelAutoDeal();
+  heldGrades = heldGrades.filter((d) => d.index < controller.decisions.length); // taken-back decisions are gone
   if (!replay.isOpen()) table.reset(state);
   controls.render(state);
   refreshTopbar();
@@ -1001,7 +1103,9 @@ controller.on('restore', guard(({ state }) => {
 controller.on('toast', guard((d) => {
   if (!d || !d.text) return;
   if (d.retry) {
-    // a mistake alert: skip it when the grade toast already said so
+    // a mistake alert: under 'After the hand' / 'Off' it waits for the end of the hand (releaseHeldGrades); skip it
+    // when the grade toast already said so
+    if (!gradesShowNow(settings)) return;
     if (gradeToastFor === lastGraded && lastGraded >= 0) return;
     toasts.show({ kind: d.kind, text: d.text, retry: controller.canRetry(lastGraded) ? lastGraded : null, review: true });
     return;

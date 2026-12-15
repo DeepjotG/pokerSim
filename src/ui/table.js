@@ -305,18 +305,25 @@ export function mountTable(root, { controller, getSettings, isFastForward = () =
     layout();
   }
 
+  /** The bot behind a seat, or null while Mystery mode hides it (after a reveal the last state may still be masked). */
+  function seatDef(st) {
+    if (!st || st.isHero || S().hideBotTypes) return null;
+    const b = controller && controller.session && controller.session.bots ? controller.session.bots[st.seat] : null;
+    return (st.botId && getBot(st.botId)) || (b && b.def) || null;
+  }
+
   function paintAvatar(v, st) {
     const name = displayName(st);
     const mystery = !!S().hideBotTypes && !v.isHero;
-    const key = `${name}|${st.botId}|${st.tier}|${mystery}`;
+    const def = seatDef(st);
+    const key = `${name}|${def ? def.id : st.botId}|${def ? def.tier : st.tier}|${mystery}`;
     if (v.avatarKey === key) return;
     v.avatarKey = key;
     const old = v.avatarWrap.querySelector('.avatar');
-    const a = avatarEl({ name, key: st.botId || name, tier: st.tier, hero: v.isHero, hidden: mystery, size: 44 });
+    const a = avatarEl({ name, key: (def && def.id) || st.botId || name, tier: def ? def.tier : st.tier, hero: v.isHero, hidden: mystery, size: 44 });
     if (old) old.replaceWith(a);
     else v.avatarWrap.prepend(a);
     v.nameEl.textContent = name;
-    const def = st.botId ? getBot(st.botId) : null;
     v.node.title = v.isHero ? '' : mystery || !def ? name : `${name}: ${def.name}${def.style ? ` (${def.style})` : ''}`;
   }
 
@@ -548,7 +555,7 @@ export function mountTable(root, { controller, getSettings, isFastForward = () =
     const s = M.seats[v.seat];
     const st = target ? target.seats[v.seat] : null;
     const L = v.last;
-    const out = !!(st && st.busted) || (s.busted && !s.inHand);
+    const out = !!(st && st.busted && (M.awarded || !st.inHand)) || (s.busted && !s.inHand); // not before the pot is shown
     const place = out ? placeOf(v.seat) : null;
     let stackHtml;
     if (out) stackHtml = `<span class="out-tag">OUT${place ? ` · ${place}` : ''}</span>`;
@@ -728,6 +735,7 @@ export function mountTable(root, { controller, getSettings, isFastForward = () =
   function paintStrength(state) {
     const v = heroSeat >= 0 ? seats[heroSeat] : null;
     if (!v || !v.strength) return;
+    if (state && state.result && M && !M.awarded) return; // keep the label of the board on the felt until the award
     const hh = state && state.heroHand;
     const show = !!hh && !!S().showHandStrength;
     let t = '';
@@ -1417,7 +1425,7 @@ export function mountTable(root, { controller, getSettings, isFastForward = () =
         clear(v.hud);
         if (!set.hud || v.isHero || !tracker || typeof hudMod.seatHud !== 'function') continue;
         const st = target && target.seats[v.seat];
-        const def = st && st.botId ? getBot(st.botId) : null;
+        const def = seatDef(st);
         const node = swallow(() => hudMod.seatHud(tracker, v.seat, { units: set.units, bigBlind: target ? target.bigBlind : 2, revealType: !set.hideBotTypes, def }));
         if (node) v.hud.append(node);
       }
@@ -1514,4 +1522,15 @@ function ordinal(n) {
   const s = ['th', 'st', 'nd', 'rd'];
   const v = n % 100;
   return n + (s[(v - 20) % 10] || s[v] || s[0]);
+}
+
+/**
+ * The lowest strip (px) in which a stage `width` wide still gets a usable felt (layout() above): the portrait layout
+ * (width / height < 0.95), or a landscape felt at least 310 px high; a lower one puts the hero's cards over the board.
+ * Phones are too narrow for such a landscape felt. The phone sheet of the overlay keeps this much of the stage free.
+ */
+export function minStripHeight(width) {
+  const tall = Math.floor(width / 0.95) + 1;
+  const wide = width - 28 >= 310 * ASPECT.wide ? 310 + 16 : Infinity;
+  return Math.min(tall, wide);
 }

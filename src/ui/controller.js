@@ -61,6 +61,7 @@ export const DEFAULT_CONTROLLER_SETTINGS = {
 
 const GRADE_ORDER = ['best', 'in-mix', 'fine', 'inaccuracy', 'mistake', 'blunder'];
 const gradeAtLeast = (g, min) => min !== 'off' && GRADE_ORDER.indexOf(g) >= GRADE_ORDER.indexOf(min);
+const clock = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 
 export class Controller {
   /**
@@ -212,7 +213,7 @@ export class Controller {
       this.emit('toast', { kind: 'info', text: `${who} for ${fmtAmt(e.amount, { bb: s.game.bigBlind, units: this.settings.units })}` });
     }
     this._flush();
-    this._step(this._dur(500));
+    this._step(Math.max(this._dur(500), this._animMs || 0));
     return true;
   }
 
@@ -242,6 +243,8 @@ export class Controller {
     const s = this.session;
     if (!s) return;
     if (s.isHandOver()) {
+      // paused while the table was still showing the end of the hand: finish it once that animation is done
+      if (!this.settled) return this._step(Math.max(0, Math.round((this._animEnd || 0) - clock())));
       if (s.over) return;
       if (this.settings.autoDeal) this._timer = this._schedule(() => this.deal(), this._dealDelay());
       return;
@@ -552,6 +555,8 @@ export class Controller {
       }
     }
     const { timeline, duration } = this._timeline(events);
+    this._animMs = duration;
+    this._animEnd = clock() + duration;
     this.emit('update', { events, timeline, duration, state: this.tableState() });
     return { duration };
   }
@@ -591,6 +596,16 @@ export class Controller {
 
   // ------------------------------------------------------------------ render state
 
+  /**
+   * False while the table is still animating the end of a finished hand (run-out, showdown, award) and 'handEnd'
+   * has not been emitted yet. The engine result exists already, but nothing outside the felt may show it, nor the
+   * run-out cards (see shown.js shownState).
+   */
+  get settled() {
+    const h = this.session && this.session.hand;
+    return !h || !h.finished || this._endedHand === h.number;
+  }
+
   /** Everything the table needs to draw the current moment (plain data, safe to keep). */
   tableState() {
     const s = this.session;
@@ -606,7 +621,7 @@ export class Controller {
     const heroP = s.hero >= 0 ? g.players[s.hero] : null;
     const heroInHand = !!(h && heroP && heroP.inHand && !heroP.folded);
     const L = h && !h.finished && s.isHumanTurn() ? g.legalActions() : null;
-    const mystery = !!this.settings.hideBotTypes && !s.over;
+    const mystery = !!this.settings.hideBotTypes && !(s.over && this.settled); // revealed once the table has shown the end
     const seats = g.players.map((p) => {
       const bot = s.bots[p.id];
       const def = bot && bot.def;
@@ -671,6 +686,8 @@ export class Controller {
       result,
       over: s.over,
       handsPlayed: s.handsPlayed,
+      settled: this.settled,
+      shownBoard: h ? (h.finished && h.allIn ? h.allIn.board : h.board).slice() : [],
       seats,
     };
   }

@@ -14,7 +14,8 @@
 // Layout contract (css/overlay.css + the app grid in css/styles.css):
 //   desktop (not SHEET_QUERY): root is a drawer in the app grid's overlay column; the overlay styles only its content.
 //   phone / tablet portrait (SHEET_QUERY): root gets class .ov-sheet and becomes a fixed bottom sheet sitting on top
-//     of #drill / #dock, with snap points Peek (56 px) / Half (55% of the stage) / Full (whole stage, with a mini-bar
+//     of #drill / #dock, with snap points Peek (56 px) / Half (55% of the stage, less if the table would lose its
+//     usable felt; a short phone opens at Peek) / Full (whole stage, with a mini-bar
 //     of board, hero cards, pot and price). While open it publishes --ov-sheet-h on <html> and
 //     body[data-ov-sheet="peek|half|full"], so the table can shrink the felt into the space left.
 // Behaviour: lazy (only the visible tab renders, coalesced in requestAnimationFrame; equities computed in idle time),
@@ -28,9 +29,11 @@ import { fmtNum, fmtAmt, fmtSignedAmt, fmtPct, actionText, TIER_LABELS, SOURCE_T
 import { avatarEl } from './avatar.js';
 import { lineChart } from './charts.js';
 import * as store from './store.js';
-import { icon, miniCards, mixBar, gradeChip, ciBar, tierChip, actionLabel, actionKind, evText, evBBOf, num, sortActions, styleRead, exploitTips, heroTargets } from './hud.js';
+import { icon, miniCards, mixBar, gradeChip, ciBar, tierChip, actionLabel, actionKind, evText, evBBOf, num, sortActions, styleRead, exploitTips, heroTargets, hintsLocked as hintsLockedFor, lossOf } from './hud.js';
 import { rangeGrid, rangeStats, rangeSummary, classOf } from './heatmap.js';
 import { createReview } from './review.js';
+import { shownState } from './shown.js';
+import { minStripHeight } from './table.js';
 import { payoutsFor } from '../game/session.js';
 import { icmEquity, bubbleFactor } from '../strategy/icm.js';
 import { findOuts, ruleOf2And4 } from '../core/odds.js';
@@ -48,10 +51,33 @@ const TABS = [
   { id: 'tournament', label: 'SNG', title: 'Tournament: levels, payouts, ICM' },
 ];
 export const TAB_IDS = TABS.map((t) => t.id);
+
+/**
+ * avatarEl() options for a player (pure). While bot types are hidden (Mystery) a bot gets the grey '?' avatar: no tier
+ * ring and no disc colour keyed by its catalogue id (two bots of one type would share it).
+ */
+export function seatAvatar(name, def, reveal, size) {
+  return { name, key: reveal && def ? def.id : name, tier: reveal && def ? def.tier : null, hidden: !reveal && !!def, size };
+}
 export const SHEET_QUERY = '(max-width: 640px), (max-width: 1023px) and (orientation: portrait)';
 const SNAPS = ['peek', 'half', 'full'];
 const SNAP_LABEL = { peek: 'Peek', half: 'Half', full: 'Full' };
 const PEEK_H = 56;
+
+/**
+ * Height of the phone sheet at Half: 55% of the room between the top bar and the dock, but no taller than what leaves
+ * the table a usable felt (table.js minStripHeight: on a phone, its portrait layout; in a shorter strip the felt turns
+ * into a landscape oval about half as tall, where the hero's cards cover the board). Never below PEEK_H + 140. Pure.
+ */
+export function halfSheetHeight(avail, stageWidth) {
+  return Math.floor(Math.max(PEEK_H + 140, Math.min(avail * 0.55, avail - minStripHeight(stageWidth))));
+}
+
+/** Whether the table keeps a usable felt above a Half sheet (not on short phones such as 375x667). Pure. */
+export function halfFits(avail, stageWidth) {
+  return avail - halfSheetHeight(avail, stageWidth) >= minStripHeight(stageWidth);
+}
+
 const GOOD = new Set(['best', 'in-mix', 'fine']);
 const BAD = new Set(['inaccuracy', 'mistake', 'blunder']);
 const GRADE_ORDER = ['best', 'in-mix', 'fine', 'inaccuracy', 'mistake', 'blunder'];
@@ -155,7 +181,75 @@ function btn(label, onclick, { cls = '', ic = null, title = '', kbd = '' } = {})
   return el(`button.ov-btn${cls ? '.' + cls : ''}`, { type: 'button', title: title || null, onclick }, ic ? icon(ic, { size: 14 }) : null, el('span', {}, label), kbd ? el('kbd', {}, kbd) : null);
 }
 
-/** Practice numbers for the Session tab (pure). */
+const EV_CONFLICT = /^The one-step EV estimate prefers /; // advisor.js: its own explanation of a Best / Highest EV gap
+const evFamily = (a) => (!a ? '' : a.type === 'fold' ? 'fold' : a.type === 'check' || a.type === 'call' ? 'passive' : 'aggressive');
+
+/**
+ * Why the coach's most frequent play is not the action with the highest estimated EV: one sentence shown right under
+ * the 'Highest EV' line, so the two never stand side by side unexplained (pure). The advisor's own explanation when it
+ * gave one; else what the two numbers are (a strategy for the whole range against a one-step estimate for this hand).
+ */
+export function evGapNote(adv, top, bestEv) {
+  const own = (adv && Array.isArray(adv.warnings) ? adv.warnings : []).find((w) => typeof w === 'string' && EV_CONFLICT.test(w));
+  if (own) return own;
+  const lo = num(bestEv && bestEv.evLow);
+  const hi = num(top && top.evHigh);
+  if (lo !== null && hi !== null && lo <= hi) return 'Within the estimate’s uncertainty: the EV ranges of the two actions overlap, so the gap is no reason to deviate.';
+  const src = (adv && (adv.baseSource || adv.source)) || '';
+  const preflop = !!adv && (adv.street || (adv.spot && adv.spot.street)) === 'preflop';
+  if (src === 'NASH_HU' || src === 'JAMFOLD_APPROX') return 'The jam-or-fold solution is the guide here: an action outside that game only gets a rough EV estimate.';
+  if (src === 'CHART') return 'The chart comes from solver outputs, while the EV column is a one-step estimate that ignores later streets and simplifies the replies, so the chart is the better guide.';
+  if (evFamily(top) === evFamily(bestEv) && evFamily(top) === 'aggressive') return 'Both are bets: the strategy uses one size for its whole range, while the estimate prices each size for this hand alone.';
+  return preflop
+    ? 'The strategy plays a range, and the estimate prices this hand alone with simplified replies.'
+    : 'The range strategy mixes some hands into each action to stay balanced (bluffs, traps), while the estimate prices this hand alone against simplified replies.';
+}
+
+/**
+ * The stack behind the coach's SPR, in big blinds (pure). The coach divides the effective stack still behind by the
+ * pot with this street's bets in it (postflop.js streetContext), so the effective stack, which still counts chips bet
+ * this street, does not divide out to the SPR when there is a bet (COACH-15). Uses the coach's own figure when it gives
+ * one (keyNumbers.effBehindBB), else SPR × pot, which is that figure by construction.
+ */
+export function sprBehindBB({ spr = null, potBB = null, behindBB = null } = {}) {
+  if (Number.isFinite(behindBB)) return Math.max(0, behindBB);
+  if (!Number.isFinite(spr) || !Number.isFinite(potBB) || potBB <= 0) return null;
+  return Math.max(0, spr * potBB);
+}
+
+/**
+ * The 'How computed' line for the SPR: the stack and pot it shows divide out to the SPR it shows (pure). With chips
+ * already bet this street (the stack behind is less than the effective stack) it says where they went.
+ */
+export function sprHowLine({ spr, potBB, behindBB, effBB = null }) {
+  const bets = Number.isFinite(effBB) && effBB - behindBB > 0.05;
+  return `SPR: effective stack behind ${fmtNum(behindBB, 1)} bb ÷ pot ${fmtNum(potBB, 1)} bb = ${fmtNum(spr, 1)}${bets ? ` (this street's bets count in the pot, not in the ${fmtNum(effBB, 1)} bb effective stack)` : ''}.`;
+}
+
+/**
+ * The coach's own equity against one villain's range, when the advice has it (pure): a per-villain figure if the coach
+ * gives one (ranges.villains[].equity), else, with a single opponent after the flop, the Spot tab's equity, which is
+ * against exactly that range, combo by combo (the same read or baseline range the grid shows). Null otherwise: the
+ * Ranges tab then can only recompute it from the 13×13 grid, which averages each hand class (COACH-10).
+ */
+export function coachRangeEquity(adv, villain) {
+  if (!adv || !villain) return null;
+  const own = num(villain.equity);
+  if (own !== null) return own;
+  const vs = adv.ranges && Array.isArray(adv.ranges.villains) ? adv.ranges.villains : [];
+  const street = adv.street || (adv.spot && adv.spot.street) || '';
+  if (!street || street === 'preflop' || vs.length !== 1 || !vs[0] || vs[0].seat !== villain.seat) return null;
+  return num(adv.hand && adv.hand.equity ? adv.hand.equity.vsRange : null);
+}
+
+/** The Ranges tab's equity line: the coach's figure as is, a recomputation from the grid marked as approximate (pure). */
+export function rangeEquityText(eq, approx) {
+  if (eq === undefined) return 'Your equity vs this range: …';
+  if (eq === null || !Number.isFinite(eq)) return '';
+  return approx ? `Your equity vs this range: ~${fmtPct(eq)} (approx., hand-class averages)` : `Your equity vs this range: ${fmtPct(eq)}`;
+}
+
+/** Practice numbers for the Session tab (pure). EV lost counts only plays outside the coach's mix (hud.js lossOf). */
 export function practiceStats(decisions, hands) {
   const graded = (decisions || []).filter((d) => d && d.grade && d.grade.grade);
   const counts = {};
@@ -164,8 +258,7 @@ export function practiceStats(decisions, hands) {
   for (const d of graded) {
     counts[d.grade.grade] = (counts[d.grade.grade] || 0) + 1;
     if (GOOD.has(d.grade.grade)) good++;
-    const l = num(d.grade.evLossBB);
-    if (l !== null && l > 0) lost += l;
+    lost += lossOf(d.grade) || 0; // plays inside the coach's mix lose nothing
   }
   return { graded: graded.length, good, accuracy: graded.length ? good / graded.length : null, lostBB: lost, lostPer100: hands > 0 ? (lost / hands) * 100 : null, counts };
 }
@@ -224,8 +317,7 @@ export function leakTable(decisions, by = 'spot') {
     const key = by === 'position' ? (typeof d.position === 'string' && d.position ? d.position : '?') : spotFamily(d);
     const g = groups.get(key) || { key, label: by === 'position' ? key : spotFamilyLabel(key), lostBB: 0, n: 0, bad: 0 };
     g.n++;
-    const loss = num(d.grade.evLossBB);
-    if (loss !== null && loss > 0) g.lostBB += loss;
+    g.lostBB += lossOf(d.grade) || 0; // plays inside the coach's mix lose nothing
     if (BAD.has(d.grade.grade)) g.bad++;
     groups.set(key, g);
   }
@@ -357,6 +449,14 @@ export function mountOverlay({ root, controller, getSettings, setSettings, actio
 
   const S = () => C.session;
   const isSng = () => !!S() && S().mode === 'tournament';
+  // while the table still deals a run-out or shows the hand down, the overlay shows the hand as it stood when the
+  // betting ended (shown.js): no result, no run-out cards, no stats that already count the hand
+  const settledNow = () => C.settled !== false;
+  const viewState = () => shownState(C.tableState());
+  const handOverNow = () => {
+    const s = S();
+    return !!s && !!s.hand && s.isHandOver() && settledNow();
+  };
   const heroTurnNow = () => {
     const s = S();
     return !!s && s.hero >= 0 && !s.isHandOver() && s.isHumanTurn();
@@ -385,7 +485,9 @@ export function mountOverlay({ root, controller, getSettings, setSettings, actio
     const s = S();
     return s && s.game.players[seat] ? s.game.players[seat].name : `Seat ${seat + 1}`;
   };
-  const revealTypes = () => !(settings().hideBotTypes || (C.settings && C.settings.hideBotTypes)) || (!!S() && S().over);
+  const revealTypes = () => !(settings().hideBotTypes || (C.settings && C.settings.hideBotTypes)) || (!!S() && S().over && settledNow());
+  // Exam preset: no hints and no switching the coach to Live mid-hand (app.js locks the same in Settings)
+  const hintsLocked = () => hintsLockedFor(settings(), C.spectating);
 
   function ensureAdvice() {
     if (!heroTurnNow() || currentAdvice()) return;
@@ -449,11 +551,23 @@ export function mountOverlay({ root, controller, getSettings, setSettings, actio
     return r.height > 0 ? Math.max(0, r.bottom) : 0;
   }
 
+  const sheetAvail = () => Math.max(PEEK_H + 60, anchorTop() - stageTop());
+  const stageWidth = () => {
+    const stage = document.getElementById('stage');
+    const w = stage ? stage.getBoundingClientRect().width : 0;
+    return w > 0 ? w : window.innerWidth;
+  };
+
   function sheetHeight(snap) {
-    const avail = Math.max(PEEK_H + 60, anchorTop() - stageTop());
+    const avail = sheetAvail();
     if (snap === 'peek') return PEEK_H;
     if (snap === 'full') return Math.round(avail);
-    return Math.round(Math.max(PEEK_H + 140, avail * 0.55));
+    return halfSheetHeight(avail, stageWidth());
+  }
+
+  /** Opening on a short phone, where Half would squeeze the table into a landscape oval: start at Peek (not saved). */
+  function tableFirst() {
+    if (st.sheet && st.snap === 'half' && !halfFits(sheetAvail(), stageWidth())) st.snap = 'peek';
   }
 
   function applyGeometry() {
@@ -689,6 +803,11 @@ export function mountOverlay({ root, controller, getSettings, setSettings, actio
     const id = st.tab;
     if (!st.dirty.has(id)) return;
     const panel = panels[id];
+    if (!settledNow() && (id === 'players' || id === 'session' || id === 'tournament')) {
+      // their stats already count the hand the table is still showing: keep the last view until 'handEnd'
+      if (!panel.childNodes.length) panel.append(emptyState(`Hand #${S().hand.number} is finishing`, 'This tab updates when the table has shown the hand.'));
+      return;
+    }
     if (id === 'players' && panel.contains(document.activeElement) && document.activeElement.tagName === 'TEXTAREA') return; // keep notes editing stable
     st.dirty.delete(id);
     const top = body.scrollTop;
@@ -764,7 +883,7 @@ export function mountOverlay({ root, controller, getSettings, setSettings, actio
   }
 
   function hint() {
-    if (!S()) return;
+    if (!S() || hintsLocked()) return;
     if (!heroTurnNow()) {
       if (!st.open) showHintPop();
       return;
@@ -787,7 +906,7 @@ export function mountOverlay({ root, controller, getSettings, setSettings, actio
       peek.append(el('span.ov-peek-tx', {}, 'No game running'));
       return;
     }
-    const state = C.tableState();
+    const state = viewState();
     const units = unitsOf();
     if (heroTurnNow()) {
       const adv = currentAdvice();
@@ -796,7 +915,7 @@ export function mountOverlay({ root, controller, getSettings, setSettings, actio
         const eq = numbersVisibleNow() ? num(adv.hand && adv.hand.equity ? adv.hand.equity.vsRange : null) : null;
         const need = state.legal && state.legal.toCall > 0 && adv.keyNumbers ? num(adv.keyNumbers.requiredEquity) : null;
         const facts = [eq !== null ? `Eq ${fmtPct(eq)}` : '', need !== null ? `need ${fmtPct(need)}` : ''].filter(Boolean).join(' / ');
-        peek.append(el('span.ov-peek-tx', {}, facts ? `${facts} · ` : '', el('span.ov-muted', {}, coachTiming() === 'afterAct' ? 'coach after you act' : 'coach hidden')), btn('Show hint', () => hint(), { cls: 'is-small', kbd: 'G' }));
+        peek.append(el('span.ov-peek-tx', {}, facts ? `${facts} · ` : '', el('span.ov-muted', {}, coachTiming() === 'afterAct' ? 'coach after you act' : 'coach hidden')), hintsLocked() ? null : btn('Show hint', () => hint(), { cls: 'is-small', kbd: 'G' }));
       } else {
         const acts = lensActions(adv);
         const bb = num(adv.bigBlind) || state.bigBlind;
@@ -810,12 +929,12 @@ export function mountOverlay({ root, controller, getSettings, setSettings, actio
     }
     const decs = handDecisions(state.handNumber);
     const last = decs[decs.length - 1];
-    if (last && last.grade && gradeVisible(s.isHandOver())) {
+    if (last && last.grade && gradeVisible(handOverNow())) {
       peek.append(gradeChip(last.grade, { exact: !!(last.advice && last.advice.source === 'NASH_HU') }), el('span.ov-peek-tx', {}, `You: ${chosenText(last, state)}`));
       return;
     }
     const hero = state.heroSeat >= 0 ? state.seats[state.heroSeat] : null;
-    const tx = s.isHandOver() ? `Hand #${state.handNumber} over${hero ? ` · ${fmtSignedAmt(hero.net, { bb: state.bigBlind, units })}` : ''}` : hero && hero.folded ? 'You folded · press S to skip' : `Pot ${fmtAmt(state.pot, { bb: state.bigBlind, units })} · waiting`;
+    const tx = handOverNow() ? `Hand #${state.handNumber} over${hero ? ` · ${fmtSignedAmt(hero.net, { bb: state.bigBlind, units })}` : ''}` : hero && hero.folded ? 'You folded · press S to skip' : `Pot ${fmtAmt(state.pot, { bb: state.bigBlind, units })} · waiting`;
     peek.append(el('span.ov-peek-tx.is-muted', {}, tx));
   }
 
@@ -824,7 +943,7 @@ export function mountOverlay({ root, controller, getSettings, setSettings, actio
     clear(mini);
     const s = S();
     if (!s) return;
-    const state = C.tableState();
+    const state = viewState();
     const units = unitsOf();
     const hero = state.heroSeat >= 0 ? state.seats[state.heroSeat] : null;
     mini.append(el('span.ov-mini-board', {}, miniCards(state.board, { slots: 5, size: 'xs' })));
@@ -916,9 +1035,10 @@ export function mountOverlay({ root, controller, getSettings, setSettings, actio
     if (!coachVisibleNow()) {
       card.classList.add('is-concealed');
       const t = coachTiming();
-      const msg = t === 'afterAct' ? 'Hidden until you act' : t === 'afterHand' ? 'Hidden until the hand is over' : 'Coach advice is off';
+      const msg = hintsLocked() ? 'Exam: the coach shows after the hand, no hints' : t === 'afterAct' ? 'Hidden until you act' : t === 'afterHand' ? 'Hidden until the hand is over' : 'Coach advice is off';
+      const ways = hintsLocked() ? [] : [btn('Show hint', () => hint(), { cls: 'is-primary', ic: 'bulb', kbd: 'G' }), el('button.ov-link', { type: 'button', onclick: () => (save({ coachTiming: 'live' }), invalidate('spot', 'ranges')) }, 'Always show advice (Live)')];
       card.append(
-        el('div.ov-veil-wrap', {}, el('div.ov-veil-skel', { 'aria-hidden': 'true' }, el('div.ov-skel-bar'), el('div.ov-skel-line'), el('div.ov-skel-line.short')), el('div.ov-veil', {}, el('p', {}, msg), btn('Show hint', () => hint(), { cls: 'is-primary', ic: 'bulb', kbd: 'G' }), el('button.ov-link', { type: 'button', onclick: () => (save({ coachTiming: 'live' }), invalidate('spot', 'ranges')) }, 'Always show advice (Live)'))),
+        el('div.ov-veil-wrap', {}, el('div.ov-veil-skel', { 'aria-hidden': 'true' }, el('div.ov-skel-bar'), el('div.ov-skel-line'), el('div.ov-skel-line.short')), el('div.ov-veil', {}, el('p', {}, msg), ...ways)),
       );
       return card;
     }
@@ -936,7 +1056,8 @@ export function mountOverlay({ root, controller, getSettings, setSettings, actio
     const others = byFreq.slice(1).filter((a) => (num(a.freq) ?? 0) >= 0.15);
     if (others.length) words.append(el('span.ov-best-alt', {}, `, sometimes ${others.map((a) => `${actionLabel(a, { bb, units }).toLowerCase()} (${fmtPct(a.freq)})`).join(', ')}`));
     card.append(words);
-    if (bestEv && bestEv !== top && evBBOf(bestEv, bb) - (evBBOf(top, bb) ?? -Infinity) > 0.05) card.append(el('p.ov-best-ev', {}, `Highest EV: ${actionLabel(bestEv, { bb, units })} (${evText(bestEv, { bb, units })} est.)`));
+    const gap = bestEv && bestEv !== top && evBBOf(bestEv, bb) - (evBBOf(top, bb) ?? -Infinity) > 0.05;
+    if (gap) card.append(el('p.ov-best-ev', {}, `Highest EV: ${actionLabel(bestEv, { bb, units })} (${evText(bestEv, { bb, units })} est.)`), el('p.ov-best-ev-why', {}, evGapNote(adv, top, bestEv)));
     card.append(mixBar(acts, { bb, units }));
     // EV table
     const evRows = sortActions(acts);
@@ -985,7 +1106,8 @@ export function mountOverlay({ root, controller, getSettings, setSettings, actio
         );
       card.append(box);
     }
-    const warns = Array.isArray(adv.warnings) ? adv.warnings.filter((w) => typeof w === 'string' && w) : [];
+    // the EV-gap explanation already sits under the 'Highest EV' line
+    const warns = Array.isArray(adv.warnings) ? adv.warnings.filter((w) => typeof w === 'string' && w && !(gap && EV_CONFLICT.test(w))) : [];
     if (warns.length) card.append(el('ul.ov-warn', {}, warns.slice(0, 3).map((w) => el('li', {}, w))));
     return card;
   }
@@ -1069,7 +1191,11 @@ export function mountOverlay({ root, controller, getSettings, setSettings, actio
     if (L.canRaise) tiles.append(evBetTile(adv, state));
     const spr = num(kn.spr) ?? num(adv && adv.spot ? adv.spot.spr : null);
     const eff = num(kn.effStackBB) ?? num(adv && adv.spot ? adv.spot.effStackBB : null);
-    if (spr !== null || eff !== null) tiles.append(tile('spr', spr !== null ? 'SPR' : 'Effective stack', spr !== null ? fmtNum(spr, 1) : units === 'chips' ? fa(eff * bb) : `${fmtNum(eff, 1)} bb`, spr !== null && eff !== null ? `eff. stack ${units === 'chips' ? fa(eff * bb) : `${fmtNum(eff, 1)} bb`}` : '', 'Stack-to-pot ratio = effective stack ÷ pot. Below ~3 one pair is often worth stacking off.'));
+    const potBB = num(adv && adv.spot ? adv.spot.potBB : null) ?? state.pot / bb;
+    const behind = spr !== null ? sprBehindBB({ spr, potBB, behindBB: num(kn.effBehindBB) }) : null; // what the SPR divides (COACH-15)
+    const inBB = (x) => (units === 'chips' ? fa(x * bb) : `${fmtNum(x, 1)} bb`);
+    const sprSub = spr !== null && eff !== null ? `eff. stack ${inBB(eff)}${behind !== null && eff - behind > 0.05 ? ` · ${inBB(behind)} behind` : ''}` : '';
+    if (spr !== null || eff !== null) tiles.append(tile('spr', spr !== null ? 'SPR' : 'Effective stack', spr !== null ? fmtNum(spr, 1) : inBB(eff), sprSub, 'Stack-to-pot ratio = effective stack still behind ÷ pot (this street\'s bets count in the pot). Below ~3 one pair is often worth stacking off.'));
     const mdf = num(kn.mdf);
     const alpha = num(kn.bluffBreakEven);
     if (toCall > 0 && mdf !== null) tiles.append(tile('mdf', 'MDF', fmtPct(mdf), 'defend at least this often', 'Minimum defence frequency = pot before the bet ÷ (pot before the bet + bet): defend less and any two cards can bluff you profitably.'));
@@ -1093,7 +1219,7 @@ export function mountOverlay({ root, controller, getSettings, setSettings, actio
     const call = lensActions(adv).find((a) => a.type === 'call');
     if (toCall > 0 && io !== null && io > 0 && io < 1e7 && call && (evBBOf(call, bb) ?? 0) < 0) tiles.append(tile('implied', 'Implied odds', `+${fa(io)}`, 'more to win later to break even', 'How much more you must win on later streets when you hit for this call to break even.', { conceal }));
     const wrap = section('Key numbers', 'ov-keys', tiles);
-    wrap.append(howComputed(adv, state, { toCall, eq, se, spr, eff, mdf, alpha, outs, bb }));
+    wrap.append(howComputed(adv, state, { toCall, eq, se, spr, eff, behind, potBB, mdf, alpha, outs, bb }));
     return wrap;
   }
 
@@ -1113,7 +1239,7 @@ export function mountOverlay({ root, controller, getSettings, setSettings, actio
     const lines = [];
     if (v.toCall > 0) lines.push(`Pot odds: ${fa(v.toCall)} to call into ${fa(state.pot)} → ${fa(v.toCall)} ÷ (${fa(state.pot)} + ${fa(v.toCall)}) = ${fmtPct(v.toCall / (state.pot + v.toCall))} needed.`);
     if (v.eq !== null && numbersVisibleNow()) lines.push(`Equity: ${fmtPct(v.eq, 1)}${v.se !== null && v.se > 0 ? ` ± ${fmtPct(1.96 * v.se, 1)} (95%, sampling)` : ''} against the estimated ranges.`);
-    if (v.spr !== null && v.eff !== null) lines.push(`SPR: effective stack ${fmtNum(v.eff, 1)} bb ÷ pot ${fmtNum(state.pot / v.bb, 1)} bb = ${fmtNum(v.spr, 1)}.`);
+    if (v.spr !== null && v.behind !== null) lines.push(sprHowLine({ spr: v.spr, potBB: v.potBB, behindBB: v.behind, effBB: v.eff }));
     if (v.mdf !== null && v.toCall > 0) lines.push(`MDF: pot before the bet ÷ (pot before the bet + bet) = ${fmtPct(v.mdf)}.`);
     if (v.outs) lines.push(`Outs: ${v.outs.count} improving cards; P(next card) = 1 − C(unseen − outs, 1) ÷ C(unseen, 1) = ${fmtPct(v.outs.next, 1)}.`);
     if (coachVisibleNow()) lines.push('EVs: the coach model (equity × how much of it you realise × pot, minus the price; bets add fold equity). Always estimates.');
@@ -1202,12 +1328,12 @@ export function mountOverlay({ root, controller, getSettings, setSettings, actio
       panel.append(emptyState('No hand yet', 'Start a game: the coach appears here whenever you have a decision.'));
       return;
     }
-    const state = C.tableState();
+    const state = viewState();
     if (C.spectating) {
       renderSpectatorSpot(panel, state);
       return;
     }
-    const handOver = s.isHandOver();
+    const handOver = handOverNow();
     const heroTurn = heroTurnNow();
     const adv = heroTurn ? currentAdvice() : null;
     const decs = handDecisions(state.handNumber);
@@ -1234,6 +1360,7 @@ export function mountOverlay({ root, controller, getSettings, setSettings, actio
           ),
         );
       } else if (hero && hero.folded) panel.append(emptyState('You folded', 'Press S to skip to the next hand.'));
+      else if (!settledNow()) panel.append(section('Showdown', 'ov-waiting', el('p.ov-muted', {}, s.hand.board.length > state.board.length ? 'All in: the rest of the board is being dealt.' : 'The hand is being shown down on the table.')));
       else if (state.heroInHand) panel.append(waitingTiles(state));
       else panel.append(emptyState('Waiting for the next hand', 'The coach appears here when you have a decision.'));
     }
@@ -1298,8 +1425,8 @@ export function mountOverlay({ root, controller, getSettings, setSettings, actio
       panel.append(emptyState('No hand yet', 'Estimated ranges appear at your decisions.'));
       return;
     }
-    const state = C.tableState();
-    const handOver = s.isHandOver();
+    const state = viewState();
+    const handOver = handOverNow();
     let adv = heroTurnNow() ? currentAdvice() : null;
     let when = 'now';
     if (!adv) {
@@ -1311,7 +1438,7 @@ export function mountOverlay({ root, controller, getSettings, setSettings, actio
     }
     if (heroTurnNow() && !numbersVisibleNow()) {
       const until = coachTiming() === 'afterHand' ? 'until the hand is over' : 'while you decide';
-      panel.append(section('Ranges', 'ov-coach.is-concealed', el('div.ov-veil', {}, el('p', {}, `Range estimates are hidden ${until} (coach timing).`), btn('Show hint', () => hint(), { cls: 'is-primary', ic: 'bulb', kbd: 'G' }))));
+      panel.append(section('Ranges', 'ov-coach.is-concealed', el('div.ov-veil', {}, el('p', {}, `Range estimates are hidden ${until} (coach timing).`), hintsLocked() ? null : btn('Show hint', () => hint(), { cls: 'is-primary', ic: 'bulb', kbd: 'G' }))));
       return;
     }
     const R = adv && adv.ranges ? adv.ranges : null;
@@ -1360,12 +1487,17 @@ export function mountOverlay({ root, controller, getSettings, setSettings, actio
       if (num(v.hands) !== null && v.hands > 0) meta.push(`n=${v.hands}`);
       if (actual) meta.push(`actual: ${actual}`);
       const eqEl = el('span.ov-range-eq', { 'data-eq-seat': String(v.seat) });
-      if (hole && heroCls) {
+      const coachEq = hole && heroCls ? coachRangeEquity(adv, v) : null;
+      if (coachEq !== null) {
+        eqEl.textContent = rangeEquityText(coachEq, false);
+        eqEl.title = 'The coach’s equity against this range, combo by combo (the Spot tab’s figure).';
+      } else if (hole && heroCls) {
         const eq = rangeEquity(adv, v, hole, board, (seat, e) => {
           const node = panel.querySelector(`[data-eq-seat="${seat}"]`);
-          if (node) node.textContent = e === null ? '' : `Your equity vs this range: ${fmtPct(e)}`;
+          if (node) node.textContent = rangeEquityText(e, true);
         });
-        eqEl.textContent = eq === undefined ? 'Your equity vs this range: …' : eq === null ? '' : `Your equity vs this range: ${fmtPct(eq)}`;
+        eqEl.textContent = rangeEquityText(eq, true);
+        eqEl.title = 'A quick simulation against the 13×13 grid: each hand class at its average weight, so suits (flush draws, made flushes) and card removal are only approximated.';
       }
       card.append(el('p.ov-range-meta', {}, eqEl, meta.length ? el('span.ov-muted', {}, ` ${meta.join(' · ')}`) : null));
       panel.append(card);
@@ -1681,7 +1813,7 @@ export function mountOverlay({ root, controller, getSettings, setSettings, actio
       tileRow([
         ['graded', 'Decisions graded', String(ps.graded), '', '', 'Every decision is graded in the background, even with the overlay closed.'],
         ['acc', 'Accuracy', ps.accuracy === null ? '–' : fmtPct(ps.accuracy), 'Best, Good or Fine', '', 'Share of graded decisions within the coach mix or close to it. Taken-back decisions are not counted.'],
-        hands >= 20 ? ['lost', 'EV lost / 100 hands', ps.lostPer100 === null ? '–' : `${fmtNum(ps.lostPer100, 1)} bb`, `${fmtNum(ps.lostBB, 1)} bb in total (est.)`, '', 'Sum of the estimated EV given up by your decisions, per 100 hands.'] : ['lost', 'EV lost', `${fmtNum(ps.lostBB, 1)} bb`, 'estimated', '', 'Sum of the estimated EV given up by your decisions (shown per 100 hands from hand 20).'],
+        hands >= 20 ? ['lost', 'EV lost / 100 hands', ps.lostPer100 === null ? '–' : `${fmtNum(ps.lostPer100, 1)} bb`, `${fmtNum(ps.lostBB, 1)} bb in total (est.)`, '', 'Sum of the estimated EV given up by your decisions outside the coach\'s mix, per 100 hands.'] : ['lost', 'EV lost', `${fmtNum(ps.lostBB, 1)} bb`, 'estimated', '', 'Sum of the estimated EV given up by your decisions outside the coach\'s mix (shown per 100 hands from hand 20).'],
         ['help', 'Hints · take-backs', `${(C.practice && C.practice.hints) || 0} · ${(C.practice && C.practice.takebacks) || 0}`, 'help used', '', 'Hints asked for (G) and decisions taken back (Z). Both are counted, never hidden.'],
       ]),
     );
@@ -1772,10 +1904,11 @@ export function mountOverlay({ root, controller, getSettings, setSettings, actio
     const s = S();
     const rows = s.game.players.map((p, i) => ({ i, name: p.name, wr: guard(() => s.tracker.winrate(i)) || {} })).sort((a, b) => (b.wr.netBB || 0) - (a.wr.netBB || 0));
     const list = el('ol.ov-lb');
+    const reveal = revealTypes();
     for (const r of rows) {
       const def = s.bots[r.i] && s.bots[r.i].def;
       const v = r.wr.netBB || 0;
-      list.append(el('li', {}, avatarEl({ name: r.name, key: def ? def.id : r.name, tier: def ? def.tier : null, size: 24 }), el('span.ov-lb-name', {}, r.name, def && revealTypes() ? el('span.ov-muted', {}, ` ${def.short || def.style || ''}`) : null), el(`b.${v > 0 ? 'pos' : v < 0 ? 'neg' : 'zero'}`, {}, `${v > 0 ? '+' : v < 0 ? '−' : ''}${fmtNum(Math.abs(v), 1)} bb`), el('span.ov-muted', {}, r.wr.hands > 1 ? `${fmtNum(r.wr.bb100, 0)} bb/100` : '')));
+      list.append(el('li', {}, avatarEl(seatAvatar(r.name, def, reveal, 24)), el('span.ov-lb-name', {}, r.name, def && reveal ? el('span.ov-muted', {}, ` ${def.short || def.style || ''}`) : null), el(`b.${v > 0 ? 'pos' : v < 0 ? 'neg' : 'zero'}`, {}, `${v > 0 ? '+' : v < 0 ? '−' : ''}${fmtNum(Math.abs(v), 1)} bb`), el('span.ov-muted', {}, r.wr.hands > 1 ? `${fmtNum(r.wr.bb100, 0)} bb/100` : '')));
     }
     panel.append(section(`Leaderboard · ${s.handsPlayed} hands`, 'ov-lbsec', list, el('p.ov-muted', {}, 'Short samples are mostly luck: a few hundred hands say little about who plays best.')));
   }
@@ -1953,9 +2086,11 @@ export function mountOverlay({ root, controller, getSettings, setSettings, actio
 
   const api = {
     open(on) {
+      if (on) tableFirst();
       setOpen(on);
     },
     toggle() {
+      if (!st.open) tableFirst();
       setOpen(!st.open);
     },
     isOpen: () => st.open,
