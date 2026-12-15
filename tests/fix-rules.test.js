@@ -507,3 +507,65 @@ test('BOTS-13 a bot cannot rewrite the hand history or the HUD it is handed', ()
   assert.deepEqual([...blocked].sort(), ['history.push', 'history[0].result', 'rec.board', 'rec.events', 'rec.result.net', 'tbl.tracker', 'tracker.players', 'tracker.tendencies']);
   assert.equal(unfrozen, 0, 'every record a bot observes is frozen');
 });
+
+// ---------------------------------------------------------------------------------------------- RULES-4
+
+test('RULES-4 a taken-back line leaves no trace: after undo the bot answers like a fresh twin with the same RNG and memory', () => {
+  let retries = 0;
+  let differ = 0;
+  let controls = 0;
+  for (const botId of ['lag', 'tag']) {
+    for (let seed = 1; seed <= 3; seed++) {
+      const cfg = { mode: 'cash', smallBlind: 1, bigBlind: 2, startingStack: 200, seats: [{ name: 'Hero', human: true }, { name: 'Bot', botId }], seed };
+      const s = new Session(cfg, { botFactory: (c, o) => createBot(c, o) });
+      const bot = s.bots[1];
+      const twinOf = () => {
+        const t = createBot(cfg.seats[1], { rng: new RNG(1), seat: 1, session: s.publicView, table: s.publicView });
+        t.rng.setState(bot.rng.getState());
+        const st = bot.saveState();
+        if (st) t.loadState(st);
+        return t;
+      };
+      let mode = null; // 'retry' | 'control'
+      const orig = bot.decide.bind(bot);
+      bot.decide = (view, ctx) => {
+        if (!mode) return orig(view, ctx);
+        const dT = twinOf().decide(JSON.parse(JSON.stringify(view)), ctx);
+        const d = orig(view, ctx);
+        const same = d.type === dT.type && (d.amount || 0) === (dT.amount || 0);
+        if (mode === 'retry') {
+          retries++;
+          if (!same) differ++;
+        } else {
+          controls++;
+          assert.ok(same, `seed ${seed} ${botId}: without a take-back the twin agrees`);
+        }
+        mode = null;
+        return d;
+      };
+      for (let h = 0; h < 10; h++) {
+        s.startHand();
+        while (!s.isHandOver()) {
+          s.runBots();
+          if (s.isHandOver() || !s.isHumanTurn()) continue;
+          const L = s.game.legalActions();
+          const passive = L.toCall > 0 ? { type: 'call' } : { type: 'check' };
+          if (s.game.hand.street !== 'preflop' && L.canRaise && L.toCall === 0) {
+            // bet, let the bot answer (it narrows the hero's range), take it back, check instead
+            const snap = s.snapshot();
+            s.humanAct({ type: 'raise', amount: Math.min(L.maxRaiseTo, Math.max(L.minRaiseTo, s.game.pot)) });
+            s.runBots();
+            s.restore(snap);
+            mode = 'retry';
+            s.humanAct(passive);
+            continue;
+          }
+          if (s.game.hand.street !== 'preflop') mode = 'control';
+          s.humanAct(passive);
+        }
+      }
+    }
+  }
+  assert.ok(retries >= 40 && controls >= 20, `${retries} retried and ${controls} control decisions inspected`);
+  assert.equal(differ, 0, `${differ} of ${retries} retried decisions used the taken-back line`);
+});

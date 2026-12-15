@@ -232,6 +232,10 @@ export function createBot(seatCfg = {}, { rng = null, seat = -1, session = null,
     saveState() {
       return stateful || mods.some(({ m }) => m.observe) ? JSON.parse(JSON.stringify(bot.mem)) : null;
     },
+    /** Drop per-hand caches (opponent ranges): Session.restore calls it, so a taken-back line leaves no trace (RULES-4). */
+    clearCache() {
+      bot.cache = {};
+    },
     loadState(obj) {
       if (!obj || typeof obj !== 'object') return;
       bot.mem = JSON.parse(JSON.stringify(obj));

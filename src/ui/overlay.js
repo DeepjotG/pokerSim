@@ -1180,13 +1180,13 @@ export function mountOverlay({ root, controller, getSettings, setSettings, actio
     const se = num(eqO.se);
     const rnd = num(eqO.vsRandom);
     if (eq !== null) tiles.append(tile('eq', 'Equity', `${fmtPct(eq)}${se !== null && se > 0 ? ` ± ${fmtPct(1.96 * se)}` : ''}`, `vs ranges${rnd !== null ? ` · ${fmtPct(rnd)} vs random` : ''}`, 'Your share of the pot on average against their estimated ranges (± 95% margin); vs random = against any two cards.', { conceal: concealEq }));
-    if (toCall > 0) {
+    if (toCall > 0 && !kn.unopened) {
       const req = num(kn.requiredEquity) ?? toCall / (state.pot + toCall);
       tiles.append(tile('odds', 'Pot odds', typeof kn.potOdds === 'string' && kn.potOdds ? kn.potOdds : `${fmtNum(state.pot / toCall, 1)} : 1`, `need ${fmtPct(req)} equity`, 'Price ÷ (pot + price): the equity a call needs to break even (before implied odds).'));
       const call = lensActions(adv).find((a) => a.type === 'call');
       tiles.append(tile('evcall', 'EV(call)', call ? `${evText(call, { bb, units })}` : '–', 'EV(fold) = 0 · est.', 'Coach model estimate of calling, in big blinds; folding is worth 0 (chips already in the pot are gone).', { conceal }));
     } else {
-      tiles.append(tile('odds', 'Pot', fa(state.pot), L.canCheck ? 'checking is free' : '', 'Chips in the middle, including this street\'s bets.'));
+      tiles.append(tile('odds', 'Pot', fa(state.pot), L.canCheck ? 'checking is free' : kn.unopened ? 'unopened: open or fold' : '', kn.unopened ? 'Only blinds (and limps) are in: nobody has bet, so there are no pot odds or MDF yet. The question is whether to open.' : 'Chips in the middle, including this street\'s bets.'));
     }
     if (L.canRaise) tiles.append(evBetTile(adv, state));
     const spr = num(kn.spr) ?? num(adv && adv.spot ? adv.spot.spr : null);
@@ -1198,7 +1198,8 @@ export function mountOverlay({ root, controller, getSettings, setSettings, actio
     if (spr !== null || eff !== null) tiles.append(tile('spr', spr !== null ? 'SPR' : 'Effective stack', spr !== null ? fmtNum(spr, 1) : inBB(eff), sprSub, 'Stack-to-pot ratio = effective stack still behind ÷ pot (this street\'s bets count in the pot). Below ~3 one pair is often worth stacking off.'));
     const mdf = num(kn.mdf);
     const alpha = num(kn.bluffBreakEven);
-    if (toCall > 0 && mdf !== null) tiles.append(tile('mdf', 'MDF', fmtPct(mdf), 'defend at least this often', 'Minimum defence frequency = pot before the bet ÷ (pot before the bet + bet): defend less and any two cards can bluff you profitably.'));
+    const nDef = num(kn.defenders) ?? 1;
+    if (toCall > 0 && mdf !== null) tiles.append(tile('mdf', 'MDF', fmtPct(mdf), nDef > 1 ? `your share: ${nDef} players face this bet` : 'defend at least this often', `Minimum defence frequency = pot before the bet ÷ (pot before the bet + bet): defend less and any two cards can bluff you profitably.${nDef > 1 ? ' Multiway, the n players facing the bet share it: each defends 1 − α^(1/n), α = bet ÷ (pot before + bet).' : ''}`));
     else if (L.canRaise && alpha !== null) tiles.append(tile('alpha', 'Bluff needs (α)', fmtPct(alpha), 'folds to break even at the coach size', 'α = bet ÷ (pot + bet): how often a pure bluff must work to break even.'));
     const outs = hand.outs && num(hand.outs.count) !== null ? hand.outs : null;
     if (outs && state.board.length >= 3 && state.board.length <= 4) {
@@ -1219,7 +1220,7 @@ export function mountOverlay({ root, controller, getSettings, setSettings, actio
     const call = lensActions(adv).find((a) => a.type === 'call');
     if (toCall > 0 && io !== null && io > 0 && io < 1e7 && call && (evBBOf(call, bb) ?? 0) < 0) tiles.append(tile('implied', 'Implied odds', `+${fa(io)}`, 'more to win later to break even', 'How much more you must win on later streets when you hit for this call to break even.', { conceal }));
     const wrap = section('Key numbers', 'ov-keys', tiles);
-    wrap.append(howComputed(adv, state, { toCall, eq, se, spr, eff, behind, potBB, mdf, alpha, outs, bb }));
+    wrap.append(howComputed(adv, state, { toCall, eq, se, spr, eff, behind, potBB, mdf, alpha, outs, bb, unopened: !!kn.unopened, betFaced: kn.betFaced || null, nDef }));
     return wrap;
   }
 
@@ -1237,10 +1238,14 @@ export function mountOverlay({ root, controller, getSettings, setSettings, actio
     const units = unitsOf();
     const fa = (x) => fmtAmt(x, { bb: v.bb, units });
     const lines = [];
-    if (v.toCall > 0) lines.push(`Pot odds: ${fa(v.toCall)} to call into ${fa(state.pot)} → ${fa(v.toCall)} ÷ (${fa(state.pot)} + ${fa(v.toCall)}) = ${fmtPct(v.toCall / (state.pot + v.toCall))} needed.`);
+    if (v.toCall > 0 && !v.unopened) lines.push(`Pot odds: ${fa(v.toCall)} to call into ${fa(state.pot)} → ${fa(v.toCall)} ÷ (${fa(state.pot)} + ${fa(v.toCall)}) = ${fmtPct(v.toCall / (state.pot + v.toCall))} needed.`);
     if (v.eq !== null && numbersVisibleNow()) lines.push(`Equity: ${fmtPct(v.eq, 1)}${v.se !== null && v.se > 0 ? ` ± ${fmtPct(1.96 * v.se, 1)} (95%, sampling)` : ''} against the estimated ranges.`);
     if (v.spr !== null && v.behind !== null) lines.push(sprHowLine({ spr: v.spr, potBB: v.potBB, behindBB: v.behind, effBB: v.eff }));
-    if (v.mdf !== null && v.toCall > 0) lines.push(`MDF: pot before the bet ÷ (pot before the bet + bet) = ${fmtPct(v.mdf)}.`);
+    if (v.mdf !== null && v.toCall > 0) {
+      const bf = v.betFaced && num(v.betFaced.add) !== null && num(v.betFaced.potBefore) !== null ? v.betFaced : null;
+      const nums = bf ? `${fa(bf.potBefore)} ÷ (${fa(bf.potBefore)} + ${fa(bf.add)}) = ` : '';
+      lines.push(v.nDef > 1 ? `MDF: α = bet ÷ (pot before + bet)${bf ? ` = ${fa(bf.add)} ÷ (${fa(bf.potBefore)} + ${fa(bf.add)})` : ''}; ${v.nDef} players face it, so each defends 1 − α^(1/${v.nDef}) = ${fmtPct(v.mdf)}.` : `MDF: pot before the bet ÷ (pot before the bet + bet) = ${nums}${fmtPct(v.mdf)}.`);
+    }
     if (v.outs) lines.push(`Outs: ${v.outs.count} improving cards; P(next card) = 1 − C(unseen − outs, 1) ÷ C(unseen, 1) = ${fmtPct(v.outs.next, 1)}.`);
     if (coachVisibleNow()) lines.push('EVs: the coach model (equity × how much of it you realise × pot, minus the price; bets add fold equity). Always estimates.');
     if (!lines.length) return null;

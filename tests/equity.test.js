@@ -91,3 +91,15 @@ test('outs: open-ended straight draw + flush draw', () => {
   const dist = finalHandDistribution(parseCards('9h8h'), parseCards('Th7h2c'));
   assert.ok(Math.abs(dist.reduce((a, b) => a + b, 0) - 1) < 1e-9);
 });
+
+// COACH-6: a card that only pairs the board gives everyone the same extra pair, so it is not an out
+test('outs: board-pairing cards are not outs; a set filling up is', () => {
+  const count = (h, b) => findOuts(parseCards(h), parseCards(b)).outs.length;
+  assert.equal(count('7h7d', 'Ks9c2d'), 2, 'underpair: only the two sevens (was 11 with the board pairs)');
+  assert.equal(count('Kh7d', 'Ks9c2d'), 5, 'top pair: two kings + three sevens');
+  assert.equal(count('AhKc', 'As7d2c'), 5, 'top pair top kicker: two aces + three kings');
+  assert.equal(count('8c8d', 'AhKh5s'), 2, 'pocket eights under two overcards');
+  assert.equal(count('7h7d', '7sKc2d'), 7, 'a set: one seven for quads + six board pairs for a full house');
+  assert.equal(count('8c8d', 'AhAs5d'), 2, 'the last ace gives every pocket pair the same full house');
+  assert.equal(count('AhKh', 'Qh7h2c'), 15, 'nut flush draw + overcards unchanged');
+});

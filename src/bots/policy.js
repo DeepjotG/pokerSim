@@ -904,15 +904,26 @@ function narrow(w, board, dead, action, frac) {
   }
 }
 
+/** Compact signature of the actions in a view's event log (a taken-back bet and a check give different keys). */
+function eventsKey(events) {
+  let h = 2166136261;
+  for (const e of events) {
+    const t = `${e.type}|${e.player ?? ''}|${e.action ?? ''}|${e.amount ?? ''}|${e.to ?? ''}|${e.street ?? ''};`;
+    for (let i = 0; i < t.length; i++) h = Math.imul(h ^ t.charCodeAt(i), 16777619);
+  }
+  return `${events.length}:${(h >>> 0).toString(36)}`;
+}
+
 /**
  * Combo weights (Float32Array(1326), dead cards removed) for every live opponent, rebuilt from the event log.
- * Cached per hand in env.cache (a pure function of the view, so the cache never changes a decision).
+ * Cached per hand in env.cache under a key that covers the contents of the log, not only its length, so the cache
+ * never changes a decision (an undo that replaces a bet with a check keeps the length; RULES-4).
  */
 function opponentRanges(view, P, env) {
   const dead = new Uint8Array(52);
   for (const c of view.hole) dead[c] = 1;
   for (const c of view.board) dead[c] = 1;
-  const sig = `${view.handId}|${view.seat}|${P.rangeModel}|${view.events.length}|${view.board.join(',')}`;
+  const sig = `${view.handId}|${view.seat}|${P.rangeModel}|${eventsKey(view.events)}|${view.board.join(',')}`;
   const cache = env.cache || {};
   if (cache.rangeSig === sig && cache.ranges) return cache.ranges;
   const out = new Map();

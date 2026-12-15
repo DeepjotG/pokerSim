@@ -82,13 +82,15 @@
 //       rangeAdvantage, nutAdvantage } ('full' only, otherwise null)
 //     actions [{ type, to?, sizeLabel?, sizeFrac?, freq, ev, evBB, evLow, evHigh, evApprox?, parts? }]: the mix of
 //       the requested mode (freqs sum to 1), followed by zero-frequency alternatives that carry EVs
-//     recommended (highest frequency), bestEV (highest EV), confidence ('high'|'medium'|'low')
+//     recommended (highest frequency), bestEV (highest EV among the played actions: the grading yardstick), confidence ('high'|'medium'|'low')
 //     exploit? { actions, baselineActions, lambda, strength, notes [{seat, stat, value (raw), posterior, ci, n,
 //       baseline, effect, text}] }. Postflop in 'fast' exploit mode the baseline mix is computed only when the
 //       blend needs it (weak hands), so baselineActions may be null there and source is then 'EXPLOIT' whenever
 //       the read was applied; 'full' always compares both mixes.
-//     keyNumbers { potOdds, requiredEquity, mdf, bluffBreakEven, equilibriumBluffShare, valueToBluff, spr,
-//       effStackBB, equity, realizedEquity, impliedOddsNeeded, pushFold?, icm? }
+//     keyNumbers { potOdds, requiredEquity, mdf, defenders, betFaced {by, add, potBefore}, unopened, bluffBreakEven, equilibriumBluffShare,
+//       valueToBluff, spr, effStackBB, equity, realizedEquity, impliedOddsNeeded, pushFold?, icm? }: MDF and alpha
+//       come from the last bet or raise faced (chips added vs the pot before it); preflop with only blinds and limps
+//       in (`unopened`) there are no pot odds, required equity or MDF.
 //     reasons [{kind, text}] (3-7), warnings [text], chart? (preflop: {name, range, action, heroClass, actions})
 //     bigBlind, heroSeat, street, legal, mode, lambda, detail, gradeInfo
 //   gradeDecision(advice, chosen {type, amount?}) -> { chosen, freqInMix, evLoss, evLossBB, grade, text, matched }
@@ -102,7 +104,7 @@ import { quickEquity } from '../core/equity.js';
 import { classifyHand, boardTexture } from './handinfo.js';
 import { bubbleFactor } from './icm.js';
 import * as C from './charts.js';
-import { preflopMix, preflopStrategy, spotFromHistory, seatRange } from './preflop.js';
+import { preflopMix, preflopStrategy, spotFromHistory, seatRange, jamRead } from './preflop.js';
 import { equityMatrix, equityVsRange, equitiesVsRange } from './jamfold.js';
 import { N_COMBOS, COMBO_A, COMBO_B, CLASS_OF, CLASS_COMBOS, comboIndex, grid169, deadMask, ess } from './combos.js';
 import { buildStreetTable, ensureCombos, liveCombos, sweep, sweepMulti, hashString, boardKey, stableHandKey } from './streettable.js';
@@ -253,7 +255,12 @@ function handContext(view) {
       break;
     }
   }
-  if (ev.length < hc.sigs.length) hc.sigs.length = ev.length; // an earlier point: RangeTracker.update rewinds itself
+  if (ev.length < hc.sigs.length) {
+    // an earlier point of the hand (an undo, a retried decision): rebuild from scratch rather than rewind, so that
+    // nothing learned on the abandoned line survives (RULES-4: a rewind left 1 replay in ~60 hands diverging)
+    hc.rts.clear();
+    hc.sigs = [];
+  }
   for (let i = hc.sigs.length; i < ev.length; i++) hc.sigs.push(eventSig(ev[i]));
   return hc;
 }
@@ -548,11 +555,21 @@ function preflopRaiseEV(view, S, spot, i, to, ropts, rangeOf, cnt) {
   const hOrd = postflopOrder(view.seat, dealer, n);
   const synthetic = { type: 'action', street: 'preflop', player: view.seat, toCall: L.toCall, potBefore: g.P, action: 'raise', amount: g.A, to, allIn: heroAllIn };
   const events = (view.events || []).concat([synthetic]);
+  // an all-in is answered as a real shove: the opponents credit it with the jam-or-fold equilibrium range of this
+  // spot, not the whole raising range (with which a 100bb open-jam got called by 36% of hands heads-up)
+  let replyOpts = ropts;
+  if (heroAllIn) {
+    try {
+      replyOpts = { ...ropts, ranges: { ...(ropts.ranges || {}), [view.seat]: jamRead(spot, ropts) } };
+    } catch {
+      replyOpts = ropts;
+    }
+  }
   const resp = [];
   for (const p of S.live) {
     if (p.allIn || !(p.stack > 0)) continue;
     const sp = spotFromHistory({ events, positions: view.positions, players: view.players, bigBlind: view.bigBlind, ante: view.ante, seat: p.id, upto: events.length });
-    const st = preflopStrategy(sp, ropts);
+    const st = preflopStrategy(sp, replyOpts);
     const w = rangeOf(p.id);
     let m = 0;
     let fM = 0;
@@ -1460,10 +1477,16 @@ function finishActions(list, core, S) {
 
 const pickRecommended = (actions) => actions.reduce((b, a) => (a.freq > b.freq ? a : b), actions[0]);
 
-/** Highest EV; when a played action has no EV estimate (detail 'fast' preflop) the recommended action instead. */
+/**
+ * Highest EV among the actions the strategy plays (freq > 0): the yardstick of the grading and of the EV-lost totals.
+ * Zero-frequency alternatives (other sizes, an all-in the strategy never makes) only get simplified one-step prices,
+ * so they are shown for comparison but never become the bar a decision is measured against. When a played action
+ * has no EV estimate (detail 'fast' preflop): the recommended action.
+ */
 function pickBestEV(actions) {
   if (actions.some((a) => a.freq > 0 && !fin(a.ev))) return pickRecommended(actions);
-  const withEv = actions.filter((a) => fin(a.ev));
+  const played = actions.filter((a) => a.freq > 0 && fin(a.ev));
+  const withEv = played.length ? played : actions.filter((a) => fin(a.ev));
   if (!withEv.length) return pickRecommended(actions);
   return withEv.reduce((b, a) => (a.ev > b.ev + 1e-9 || (Math.abs(a.ev - b.ev) <= 1e-9 && a.freq > b.freq) ? a : b), withEv[0]);
 }
@@ -1486,12 +1509,41 @@ function confidenceOf(actions, S, thin) {
   return 'medium';
 }
 
-function keyNumbersOf(S, core, actions) {
+/**
+ * The bet the hero faces this street (COACH-5): the last bet or raise, as the chips its maker added (`add`) on top of
+ * the pot before it, so alpha = add / (potBefore + add) is how often that bet must win at once to break even as a
+ * bluff, and the players still answering it share the defence: each defends 1 - alpha^(1/n) (the postflop model's
+ * rule). Null when nothing was bet voluntarily: preflop with only blinds and limps in there is a price to limp but
+ * no bet to defend against.
+ */
+function betFaced(view, S) {
+  if (!(S.toCall > 0)) return null;
+  let sc;
+  try {
+    sc = streetContext(view, view.seat);
+  } catch {
+    return null;
+  }
+  const e = sc.lastAggressive;
+  if (!e || e.player === view.seat || !(e.amount > 0) || !fin(e.potBefore) || e.potBefore <= 0) return null;
+  const alpha = e.amount / (e.potBefore + e.amount);
+  const defenders = Math.max(1, (sc.active || []).filter((s) => s !== e.player).length);
+  return { by: e.player, add: e.amount, potBefore: e.potBefore, s: e.amount / e.potBefore, alpha, defenders, mdf: defenders > 1 ? 1 - Math.pow(alpha, 1 / defenders) : 1 - alpha };
+}
+
+function keyNumbersOf(view, S, core, actions) {
   const e = core.hand.equity.vsRange;
+  const faced = betFaced(view, S);
+  // unopened preflop (blinds and limps only): the decision is open or fold, so there are no pot odds or MDF to show
+  const unopened = S.toCall > 0 && !faced && core.street === 'preflop';
+  const priced = S.toCall > 0 && !unopened;
   const kn = {
-    potOdds: S.toCall > 0 ? `${(S.pot / Math.max(1e-9, S.callAmount)).toFixed(1)} : 1` : null,
-    requiredEquity: S.toCall > 0 ? S.required : null,
-    mdf: S.toCall > 0 && S.pot > 0 ? (S.pot - S.currentBet) / S.pot : null,
+    potOdds: priced ? `${(S.pot / Math.max(1e-9, S.callAmount)).toFixed(1)} : 1` : null,
+    requiredEquity: priced ? S.required : null,
+    mdf: faced ? faced.mdf : null,
+    defenders: faced ? faced.defenders : null,
+    betFaced: faced ? { by: faced.by, add: faced.add, potBefore: faced.potBefore } : null,
+    unopened,
     bluffBreakEven: null,
     equilibriumBluffShare: null,
     valueToBluff: null,
@@ -1499,19 +1551,22 @@ function keyNumbersOf(S, core, actions) {
     effStackBB: S.effBB,
     equity: fin(e) ? e : null,
     realizedEquity: fin(e) ? e * (core.realization || 1) : null,
-    impliedOddsNeeded: S.toCall > 0 && fin(e) ? impliedOddsNeeded(S.pot, S.callAmount, e) : null,
+    impliedOddsNeeded: priced && fin(e) ? impliedOddsNeeded(S.pot, S.callAmount, e) : null,
   };
-  // the bet size behind the bluff/value ratios: the bet we face, else our most frequent bet
+  // the bet behind the bluff/value ratios: the bet we face, else our most frequent bet (s = chips added / pot before)
   let s = null;
-  if (S.toCall > 0) s = S.toCall / Math.max(1, S.pot - S.toCall);
-  else {
+  if (faced) s = faced.s;
+  else if (!priced) {
     const bets = actions.filter((a) => AGGR.has(a.type) && fin(a.sizeFrac)).sort((x, y) => y.freq - x.freq);
     if (bets.length) s = bets[0].sizeFrac;
   }
   if (fin(s) && s > 0) {
     kn.bluffBreakEven = s / (1 + s);
-    kn.equilibriumBluffShare = s / (1 + 2 * s);
-    kn.valueToBluff = `${((1 + s) / s).toFixed(1)} : 1`;
+    // the bluff share that leaves the caller indifferent is the equity the call needs (our blind money in the pot
+    // makes the call cheaper than s alone says)
+    const b = faced ? S.required : s / (1 + 2 * s);
+    kn.equilibriumBluffShare = b;
+    kn.valueToBluff = b > 0 ? `${((1 - b) / b).toFixed(1)} : 1` : null;
   }
   if (core.pushFold) {
     const pf = core.pushFold;
@@ -1560,7 +1615,7 @@ function assemble(view, S, o, core) {
     { kind: 'hand', text: `${core.hand.handClass}: ${core.hand.made}.` },
   ];
   for (const f of fillers) if (reasons.length < 3 && !seen.has(f.text)) reasons.push(f);
-  const kn = keyNumbersOf(S, core, actions);
+  const kn = keyNumbersOf(view, S, core, actions);
   const icm = icmNumbers(view, S, o);
   if (icm) kn.icm = icm;
   let exploit;

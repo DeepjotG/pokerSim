@@ -504,6 +504,9 @@ export class Session {
       const b = this.bots[i];
       if (st != null && b && typeof b.loadState === 'function') b.loadState(st);
     });
+    // per-hand caches built on the abandoned line must not survive a take-back: the retried decision has to be the one
+    // a fresh table would see (RULES-4; the advisor's hand contexts rebuild themselves when the history goes back)
+    for (const b of this.bots) if (b && typeof b.clearCache === 'function') b.clearCache();
     this.handsPlayed = s.handsPlayed;
     if (s.tracker) this.tracker.loadState(s.tracker);
     if (s.handNumber != null) {

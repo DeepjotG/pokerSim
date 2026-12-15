@@ -87,12 +87,14 @@ function checkAdvice(adv, view, msg) {
   // types are unique per size
   const keys = adv.actions.map((a) => `${a.type}:${a.to ?? ''}`);
   assert.equal(new Set(keys).size, keys.length, `${msg}: duplicate actions ${keys}`);
-  // recommended = highest frequency; bestEV = argmax EV when every played action has an EV
+  // recommended = highest frequency; bestEV = argmax EV over the PLAYED actions when every played action has an EV
+  // (zero-frequency alternatives carry simplified prices and are never the grading yardstick: COACH-1)
   const maxFreq = Math.max(...adv.actions.map((a) => a.freq));
   assert.equal(adv.recommended.freq, maxFreq, `${msg}: recommended`);
   if (adv.actions.every((a) => !(a.freq > 0) || fin(a.ev))) {
-    const evs = adv.actions.filter((a) => fin(a.ev)).map((a) => a.ev);
-    if (evs.length) near(adv.bestEV.ev, Math.max(...evs), 1e-9, `${msg}: bestEV is the argmax`);
+    const evs = adv.actions.filter((a) => a.freq > 0 && fin(a.ev)).map((a) => a.ev);
+    if (evs.length) near(adv.bestEV.ev, Math.max(...evs), 1e-9, `${msg}: bestEV is the argmax of the played actions`);
+    assert.ok(adv.bestEV.freq > 0, `${msg}: bestEV is a played action`);
   }
   assert.ok(adv.reasons.length >= 3 && adv.reasons.length <= 7, `${msg}: ${adv.reasons.length} reasons`);
   for (const r of adv.reasons) assert.ok(typeof r.kind === 'string' && typeof r.text === 'string' && r.text.length > 10, `${msg}: reason ${JSON.stringify(r)}`);
@@ -103,13 +105,23 @@ function checkAdvice(adv, view, msg) {
   if (adv.source !== 'NASH_HU' && adv.baseSource !== 'NASH_HU') assert.ok(adv.warnings.some((w) => /model estimates/.test(w)), `${msg}: estimate warning`);
   for (const w of adv.warnings) assert.ok(!/\bsolved\b/i.test(w));
   // key numbers (gto-design.md and SPEC-STRATEGY: MDF and required equity definitions)
+  // MDF/alpha: the last bet or raise this street, as chips added vs the pot before it, the defence shared by the
+  // players still answering it; preflop with only blinds and limps in there is no bet faced, no pot odds, no MDF
   const kn = adv.keyNumbers;
-  if (L.toCall > 0) {
+  const onStreet = (view.events || []).filter((e) => e.type === 'action' && e.street === view.street);
+  const lastAgg = [...onStreet].reverse().find((e) => e.action === 'bet' || e.action === 'raise');
+  if (L.toCall > 0 && (lastAgg || view.street !== 'preflop')) {
     const excess = Math.max(0, L.toCall - L.callAmount);
     near(kn.requiredEquity, L.callAmount / (view.pot - excess + L.callAmount), 1e-12, `${msg}: required equity`);
-    near(kn.mdf, (view.pot - view.currentBet) / view.pot, 1e-12, `${msg}: MDF`);
+    if (lastAgg) {
+      const alpha = lastAgg.amount / (lastAgg.potBefore + lastAgg.amount);
+      const n = view.players.filter((p) => p.inHand && !p.folded && !p.allIn && p.id !== lastAgg.player).length;
+      near(kn.mdf, n > 1 ? 1 - alpha ** (1 / n) : 1 - alpha, 1e-12, `${msg}: MDF`);
+      near(kn.bluffBreakEven, alpha, 1e-12, `${msg}: alpha`);
+    }
   } else {
     assert.equal(kn.requiredEquity, null);
+    assert.equal(kn.mdf, null);
   }
   near(kn.effStackBB, adv.spot.effStackBB, 1e-9, `${msg}: effective stack`);
 }

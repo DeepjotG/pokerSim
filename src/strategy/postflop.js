@@ -1057,13 +1057,30 @@ function evRaise(table, plan, view, sc, k, to, detail) {
   return f * pot + (1 - f) * (e * R * (pot + A + Cv) - A);
 }
 
+/**
+ * EV estimates of bet sizes the strategy does not use (frequency 0, shown for comparison). Each size is priced
+ * against a defender that faces the hero's actual betting range and continues with its strongest hands against
+ * it, at most that size's MDF (the most a defender calls against a balanced range of that size) and at least 95%
+ * of it. Ranking defenders by equity against the hero's WHOLE range and letting every hand above the price call
+ * (the earlier rule) had most of the defender's range call a 20x-pot jam, pricing it at many times the pot.
+ */
 function addAlternativeBets(ctx, table, plan, view, sc, k, evs) {
   const legal = view.legal;
   const pot = view.pot;
   const sizes = [0.33, 0.75, 1.25];
   const seen = new Set(evs.filter((a) => a.to).map((a) => a.to));
-  const eVall = sweep(table, plan.H);
-  const eV = plan.Vs.map(() => eVall);
+  const pBet = plan.actions[1] && plan.actions[1].p;
+  let Hb = null;
+  if (pBet) {
+    Hb = new Float32Array(N_COMBOS);
+    let any = 0;
+    for (const c of table.liveList) {
+      Hb[c] = plan.H[c] * pBet[c];
+      any += Hb[c];
+    }
+    if (!(any > 0)) Hb = null;
+  }
+  const eVbet = sweep(table, Hb || plan.H);
   const targets = sizes.map((s) => snapAmount((view.bet || 0) + s * pot, legal));
   targets.push(legal.maxRaiseTo);
   for (const to of targets) {
@@ -1071,11 +1088,11 @@ function addAlternativeBets(ctx, table, plan, view, sc, k, evs) {
     seen.add(to);
     const added = to - (view.bet || 0);
     const s = added / Math.max(1, pot);
-    const Ds = plan.Vs.map((V, j) => {
+    const Ds = plan.Vs.map((V) => {
       const WV = liveMass(table, V);
       const mdfEach = plan.Vs.length > 1 ? 1 - Math.pow(s / (1 + s), 1 / plan.Vs.length) : mdf(s);
-      const share = Math.max(0.95 * mdfEach, shareAbove(table, V, eV[j], bluffShare(s)));
-      const m = weightedMembership(table, V, eV[j], share * WV, POLICY.edgeBudget * WV);
+      const share = clamp(shareAbove(table, V, eVbet, bluffShare(s)), 0.95 * mdfEach, mdfEach);
+      const m = weightedMembership(table, V, eVbet, share * WV, POLICY.edgeBudget * WV);
       const D = new Float32Array(N_COMBOS);
       for (const c of table.liveList) D[c] = V[c] * m[c];
       return { D, share };

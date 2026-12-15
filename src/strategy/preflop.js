@@ -1474,6 +1474,35 @@ function actionLikelihood(a, sp, st) {
   return lik;
 }
 
+/**
+ * The range an equilibrium opponent credits an all-in from the actor of `spot` with (class weights, 169): the
+ * strategy's own jam set where jams are a real part of its raising (>= JAM_SHARE), otherwise faded towards the jam
+ * set of the spot's jam-or-fold equilibrium at any depth (first in: the jam/fold solution for the seat and stacks;
+ * facing raises: the spot's jam game), times the actor's range from its earlier actions. The coach prices an
+ * all-in the strategy never makes against replies to this read. The bots keep their own read (actionLikelihood),
+ * which beyond JAM_READ_FIRST_IN_BB takes a deep jam as the raising range, so that wide jammers stay readable.
+ * Heads-up at 100bb this is 10% of hands where the opening range is 82% (and the opener's jam was priced at +21bb
+ * with kings, the big blind calling 36%).
+ */
+export function jamRead(spot, opts = {}) {
+  const st = preflopStrategy(spot, opts);
+  const raiseM = mass(st.raise);
+  const allM = mass(st.allin);
+  const share = raiseM + allM > 0 ? allM / (raiseM + allM) : 0;
+  let lik;
+  if (allM > 0 && share >= JAM_SHARE) lik = Float64Array.from(st.allin);
+  else {
+    const t = clamp(1 - share / JAM_SHARE, 0, 1);
+    const alt = spot.kind === 'RFI' ? firstIn(spot).jam : solveSpotJam(spot, opts, 0).jam;
+    lik = Float64Array.from(st.allin, (x, i) => clamp(x + t * (1 - x) * alt[i], 0, 1));
+  }
+  if (spot.heroActs && spot.heroActs.length) {
+    const prior = seatRange(spot, spot.seat, opts).w;
+    for (let i = 0; i < N; i++) lik[i] *= prior[i];
+  }
+  return lik;
+}
+
 function fallbackLikelihood(a, key, st) {
   if (a.type === 'call') {
     if (a.raiseNo === 0) return Float64Array.from(DEFAULT_LIMP);

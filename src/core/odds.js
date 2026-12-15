@@ -68,18 +68,31 @@ export function ruleOf2And4(outs, cardsToCome) {
 /**
  * Improvement outs on the flop or turn: unseen cards that raise YOUR hand category
  * to something the board alone does not give everyone.
+ * A card that only pairs the board gives every player the same extra pair, so the two pair or
+ * trips it makes is not an out (7h7d on Ks9c2d has 2 outs, not 11); a full house or quads made
+ * that way counts only when its three (or four) of a kind uses one of your hole cards (a set
+ * filling up does, pocket eights on A-A-5 catching the last ace does not).
  * Returns { current, outs: [{ card, category }], unseen }.
  */
 export function findOuts(hole, board) {
   if (board.length < 3 || board.length > 4) return { current: null, outs: [], unseen: 0 };
   const cur = evaluate([...hole, ...board]) >> 20;
   const unseen = remainingDeck([...hole, ...board]);
+  const holeRanks = new Set(hole.map((c) => c >> 2));
+  const boardRanks = new Set(board.map((c) => c >> 2));
   const outs = [];
   for (const c of unseen) {
     const nb = [...board, c];
-    const mine = evaluate([...hole, ...nb]) >> 20;
+    const score = evaluate([...hole, ...nb]);
+    const mine = score >> 20;
     const boardOnly = nb.length >= 5 ? evaluate(nb) >> 20 : boardCategory(nb);
-    if (mine > cur && mine > boardOnly) outs.push({ card: c, category: mine });
+    if (!(mine > cur && mine > boardOnly)) continue;
+    const r = c >> 2;
+    if (boardRanks.has(r) && !holeRanks.has(r)) {
+      if (mine === 2 || mine === 3) continue; // two pair / trips from the board pair
+      if ((mine === 6 || mine === 7) && !holeRanks.has((score >> 16) & 15)) continue; // the board's trips (quads)
+    }
+    outs.push({ card: c, category: mine });
   }
   return { current: cur, outs, unseen: unseen.length };
 }
