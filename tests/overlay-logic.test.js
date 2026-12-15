@@ -250,8 +250,9 @@ test('practiceStats: accuracy, EV lost and per-100 rate', () => {
   assert.equal(s.graded, 5);
   assert.equal(s.good, 3);
   assert.equal(s.accuracy, 0.6);
-  assert.ok(Math.abs(s.lostBB - 8.6) < 1e-9);
-  assert.ok(Math.abs(s.lostPer100 - 17.2) < 1e-9);
+  // a play inside the coach's mix ('best', 'in-mix') loses nothing, whatever its model gap to the top EV (COACH-2)
+  assert.ok(Math.abs(s.lostBB - 8.5) < 1e-9);
+  assert.ok(Math.abs(s.lostPer100 - 17) < 1e-9);
   assert.equal(s.counts.mistake, 1);
   const empty = practiceStats([], 0);
   assert.equal(empty.accuracy, null);

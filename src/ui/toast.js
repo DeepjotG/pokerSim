@@ -83,8 +83,8 @@ export function mountToasts(root, { onReview = () => {}, onRetry = () => {}, can
       const g = decision.grade;
       const info = gradeInfo(g.grade);
       const bad = ['mistake', 'blunder', 'inaccuracy'].includes(g.grade);
-      const loss = Number(g.evLossBB);
-      const exact = g.exact || (decision.advice && decision.advice.source === 'pushfold-exact');
+      const loss = g.grade === 'best' || g.grade === 'in-mix' ? NaN : Number(g.evLossBB); // a play in the mix loses nothing
+      const exact = g.exact || (decision.advice && decision.advice.source === 'NASH_HU');
       const lossText = Number.isFinite(loss) && loss >= 0.05 ? ` · −${fmtNum(loss, loss < 1 ? 2 : 1)} bb${exact ? '' : ' est.'}` : '';
       const tone = info.tone === 'bad' ? 'bad' : info.tone === 'warn' ? 'warn' : 'good';
       const node = el(`div.toast.grade.${tone}`, { role: 'status' });

@@ -3,13 +3,14 @@
 // backdrop close the top-most one; Tab is trapped inside; focus returns to where it was.
 //
 //   mountDialogs(root, { getSettings, setSettings, controller, locks, actions }) -> {
-//     openSettings(), openShortcuts(), confirm({ title, text, ok, cancel, danger }) -> Promise<boolean>,
-//     gameOver(detail, { label }), about(), closeTop() -> bool, isOpen(), closeAll() }
+//     openSettings(), openShortcuts(), confirm({ title, text, ok, cancel, danger, extra }) -> Promise<boolean | extra.value>,
+//     gameOver(detail, { label, mystery }), whoWasWho({ lobby }), about(), closeTop() -> bool, isOpen(), closeAll() }
 //   locks() -> { settingKey: 'why it cannot change now' } (e.g. take-backs in a non-practice Sit & Go)
 //   actions = { rematch, lobby, review, watchToEnd, replayHand(handNumber), resetSettings, toast(text, kind) }
 
 import { el } from './dom.js';
-import { fmtNum, fmtSignedAmt, gradeInfo } from './format.js';
+import { fmtNum, fmtSignedAmt, gradeInfo, TIER_LABELS } from './format.js';
+import { lossOf } from './hud.js';
 import { cheatSheet } from './keys.js';
 import { PRESET_OPTIONS, DEFAULT_PRESETS, PRESET_CONTEXTS, presetLabel } from './controls.js';
 import { payoutsFor } from '../game/session.js';
@@ -90,13 +91,40 @@ export function mountDialogs(root, { getSettings, setSettings, controller = null
 
   // ------------------------------------------------------------------ confirm
 
-  function confirm({ title = 'Are you sure?', text = '', ok = 'OK', cancel = 'Cancel', danger = false } = {}) {
+  function confirm({ title = 'Are you sure?', text = '', ok = 'OK', cancel = 'Cancel', danger = false, extra = null } = {}) {
     return new Promise((resolve) => {
       const ref = {};
       const okBtn = el(`button.btn${danger ? '.danger' : '.primary'}`, { type: 'button', 'data-autofocus': '', onclick: () => ref.layer.close(true) }, ok);
-      const node = el('div.modal.confirm', {}, head(title, ref), text ? el('p.confirm-text', {}, text) : null, el('div.modal-actions', {}, el('button.btn', { type: 'button', onclick: () => ref.layer.close(false) }, cancel), okBtn));
-      ref.layer = openLayer(node, { label: title, onClose: (r) => resolve(r === true) });
+      // extra = { label, value }: a third choice; the promise then resolves to its value
+      const extraBtn = extra && extra.label ? el('button.btn', { type: 'button', onclick: () => ref.layer.close(extra.value) }, extra.label) : null;
+      const node = el('div.modal.confirm', {}, head(title, ref), text ? el('p.confirm-text', {}, text) : null, el('div.modal-actions', {}, el('button.btn', { type: 'button', onclick: () => ref.layer.close(false) }, cancel), extraBtn, okBtn));
+      ref.layer = openLayer(node, { label: title, onClose: (r) => resolve(r === true || (extraBtn && r === extra.value) ? r : false) });
     });
+  }
+
+  // ------------------------------------------------------------------ Mystery reveal
+
+  /** Table of who was who (Mystery mode), or null when there is no bot to show. */
+  function whoTable(s) {
+    const rows = whoWasWho(s);
+    if (!rows.length) return null;
+    const tb = el('tbody');
+    for (const r of rows) tb.append(el('tr', {}, el('td', {}, r.name), el('td', {}, r.bot), el('td', {}, [r.tier, r.style].filter(Boolean).join(' · '))));
+    return el('table.standings.who-was-who', {}, el('thead', {}, el('tr', {}, el('th', {}, 'Player'), el('th', {}, 'Bot'), el('th', {}, 'Type'))), tb);
+  }
+
+  /** The Mystery reveal on its own (a cash table never ends by itself). */
+  function whoWasWhoDialog({ lobby = false } = {}) {
+    const c = controller;
+    const s = c && c.session;
+    if (!s) return;
+    const ref = {};
+    const title = 'Who was who';
+    const btns = [];
+    if (lobby) btns.push(el('button.btn', { type: 'button', onclick: () => (ref.layer.close(), call('lobby')) }, 'Open the lobby'));
+    btns.push(el('button.btn.primary', { type: 'button', 'data-autofocus': '', onclick: () => ref.layer.close() }, lobby ? 'Stay at this table' : 'Keep playing'));
+    const node = el('div.modal.wide.results', {}, head(title, ref, 'Mystery table: the bots behind the names. Their types now show at the table, in the HUD and in the overlay.'), whoTable(s) || el('p.muted', {}, 'No bots at this table.'), el('div.modal-actions', {}, ...btns));
+    ref.layer = openLayer(node, { label: title });
   }
 
   // ------------------------------------------------------------------ shortcuts / about
@@ -166,7 +194,7 @@ export function mountDialogs(root, { getSettings, setSettings, controller = null
   }
 
   let uid = 0;
-  function seg(key, options, { label = '' } = {}) {
+  function seg(key, options, { label = '', lockKey = key } = {}) {
     const wrap = el('div.seg', { role: 'radiogroup', 'aria-label': label });
     const btns = options.map((o) => {
       const b = el('button', { type: 'button', role: 'radio', title: o.title || null }, o.label);
@@ -176,11 +204,14 @@ export function mountDialogs(root, { getSettings, setSettings, controller = null
     });
     refreshers.push(() => {
       const v = S()[key];
+      const why = (locks() || {})[lockKey];
       for (const [val, b] of btns) {
         const on = val === v;
         b.setAttribute('aria-pressed', String(on));
         b.setAttribute('aria-checked', String(on));
+        b.disabled = !!why;
       }
+      wrap.title = why || '';
     });
     return wrap;
   }
@@ -303,6 +334,7 @@ export function mountDialogs(root, { getSettings, setSettings, controller = null
           { value: 'afterHand', label: 'After the hand' },
           { value: 'off', label: 'Off' },
         ], { label: 'Coach timing' }), { stackRow: true }),
+        lockNote('coachTiming'),
         row('Coach lens', 'Exploit adjusts to what the bots have shown.', seg('coachMode', [
           { value: 'balanced', label: 'Balanced' },
           { value: 'exploit', label: 'Exploit' },
@@ -391,7 +423,7 @@ export function mountDialogs(root, { getSettings, setSettings, controller = null
 
   // ------------------------------------------------------------------ game over / results
 
-  function gameOver(detail = {}, { label = '' } = {}) {
+  function gameOver(detail = {}, { label = '', mystery = false } = {}) {
     const c = controller;
     const s = c && c.session;
     if (!s) return;
@@ -437,7 +469,7 @@ export function mountDialogs(root, { getSettings, setSettings, controller = null
 
     // stats tiles
     const tiles = [];
-    tiles.push(tile('Hands', fmtNum(s.handsPlayed, 0)));
+    tiles.push(...handTiles(s));
     if (hero >= 0 && s.tracker && typeof s.tracker.winrate === 'function') {
       try {
         const wr = s.tracker.winrate(hero);
@@ -452,7 +484,7 @@ export function mountDialogs(root, { getSettings, setSettings, controller = null
     }
     if (stats.graded) {
       tiles.push(tile('Accuracy', `${Math.round(stats.accuracy * 100)}%`, null, `${stats.good} of ${stats.graded} graded decisions were Best, Good or Fine.`));
-      tiles.push(tile('EV lost', `${fmtNum(stats.evLost, 1)} bb`, null, 'Estimated, summed over graded decisions.'));
+      tiles.push(tile('EV lost', `${fmtNum(stats.evLost, 1)} bb`, null, 'Estimated, summed over your decisions outside the coach\'s mix.'));
     }
     if (stats.takebacks || stats.hints) tiles.push(tile('Practice', `${stats.takebacks} take-back${stats.takebacks === 1 ? '' : 's'} · ${stats.hints} hint${stats.hints === 1 ? '' : 's'}`));
     rows.push(el('div.results-stats', {}, ...tiles));
@@ -479,6 +511,10 @@ export function mountDialogs(root, { getSettings, setSettings, controller = null
       rows.push(el('table.standings', {}, el('thead', {}, el('tr', {}, el('th', {}, 'Place'), el('th', {}, 'Player'), el('th.num', {}, 'Prize'), el('th.num', {}, 'Out on hand'))), tb));
     }
 
+    // Mystery: who was who
+    const who = mystery ? whoTable(s) : null;
+    if (who) rows.push(el('h3.results-h', {}, 'Who was who'), who);
+
     // key hands
     const keys = keyHands(c);
     if (keys.length) {
@@ -504,6 +540,11 @@ export function mountDialogs(root, { getSettings, setSettings, controller = null
     return el('div.tile', { title }, el('div.tile-label', {}, label), el(`div.tile-value${tone ? '.' + tone : ''}`, {}, value));
   }
 
+  /** 'Your hands' (the sample behind the accuracy and EV tiles) and, when it differs, the hands dealt at the table. */
+  function handTiles(s) {
+    return handCounts(s).map((x) => tile(x.label, fmtNum(x.value, 0), null, x.title));
+  }
+
   // ------------------------------------------------------------------ API
 
   return {
@@ -512,6 +553,7 @@ export function mountDialogs(root, { getSettings, setSettings, controller = null
     openShortcuts,
     confirm,
     gameOver,
+    whoWasWho: whoWasWhoDialog,
     about,
     closeTop() {
       const top = stack[stack.length - 1];
@@ -538,7 +580,7 @@ export function practiceSummary(c) {
   const ds = (c && c.decisions) || [];
   const graded = ds.filter((d) => d.grade && d.grade.grade);
   const good = graded.filter((d) => ['best', 'in-mix', 'fine'].includes(d.grade.grade)).length;
-  const evLost = graded.reduce((a, d) => a + (Number.isFinite(d.grade.evLossBB) ? d.grade.evLossBB : 0), 0);
+  const evLost = graded.reduce((a, d) => a + (lossOf(d.grade) || 0), 0); // plays inside the coach's mix lose nothing
   return {
     graded: graded.length,
     good,
@@ -547,6 +589,34 @@ export function practiceSummary(c) {
     takebacks: (c && c.practice && c.practice.takebacks) || 0,
     hints: (c && c.practice && c.practice.hints) || 0,
   };
+}
+
+/** Mystery reveal rows: every bot seat with the bot behind the name (pure). */
+export function whoWasWho(s) {
+  if (!s || !s.game || !Array.isArray(s.game.players)) return [];
+  const out = [];
+  for (const p of s.game.players) {
+    const b = s.bots ? s.bots[p.id] : null;
+    const def = b && b.def;
+    if (!def || p.id === s.hero) continue;
+    out.push({ seat: p.id, name: p.name || `Seat ${p.id + 1}`, bot: def.name || def.short || def.id, tier: TIER_LABELS[def.tier] || '', style: def.style || '' });
+  }
+  return out;
+}
+
+/** The hand counts of a results sheet (pure): the hero's own hands first; the table's count when it differs. */
+export function handCounts(s) {
+  const dealt = (s && s.handsPlayed) || 0;
+  let mine = null;
+  try {
+    if (s && s.hero >= 0 && s.tracker && typeof s.tracker.winrate === 'function') mine = s.tracker.winrate(s.hero).hands;
+  } catch {
+    mine = null;
+  }
+  if (!Number.isFinite(mine)) return [{ label: 'Hands dealt', value: dealt, title: 'Hands dealt at this table.' }];
+  const out = [{ label: 'Your hands', value: mine, title: 'The hands you were dealt into: the sample behind the numbers next to it.' }];
+  if (mine !== dealt) out.push({ label: 'Hands dealt', value: dealt, title: 'Every hand dealt at this table, including those played without you.' });
+  return out;
 }
 
 /** The biggest estimated EV losses, then the hero's biggest all-in pots. */

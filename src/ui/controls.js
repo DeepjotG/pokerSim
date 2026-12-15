@@ -17,6 +17,7 @@ import { el, clear } from './dom.js';
 import { fmtAmt, fmtNum, gradeInfo } from './format.js';
 import * as hudMod from './hud.js';
 import { getBot } from './bridge.js';
+import { shownState } from './shown.js';
 
 /** Bet-size presets per context (the Settings drawer lets the user pick at most 6 per context). */
 export const PRESET_OPTIONS = {
@@ -227,6 +228,7 @@ export function mountControls(root, { controller, getSettings, setSettings, acti
   let lastAdvice = null;
   let gradeShowUntil = 0;
   let lastGrade = null;
+  let lastGradeExact = false; // graded against the heads-up jam/fold Nash solution (exact): no 'est.'
   let replayNode = null;
   let decisionSeq = 0;
 
@@ -297,7 +299,7 @@ export function mountControls(root, { controller, getSettings, setSettings, acti
     if (st.spectating) return 'spectator';
     if (st.over && (st.phase === 'gameOver' || st.result)) return 'over';
     if (st.phase === 'hero' && st.legal) return 'act';
-    if (st.result || st.phase === 'handOver') return 'between';
+    if (st.result || st.phase === 'handOver' || st.settled === false) return 'between';
     if (st.heroInHand) return 'pre';
     return 'folded';
   }
@@ -388,9 +390,10 @@ export function mountControls(root, { controller, getSettings, setSettings, acti
     btnSkip.disabled = !(mode === 'folded' || (mode === 'between' && st && st.phase === 'handOver'));
     // nothing to hint or skip once the game is over (Undo stays: it can take back the decision that busted you)
     const noPractice = !!(st && st.spectating) || mode === 'replay' || mode === 'over';
-    btnHint.hidden = noPractice;
+    const noHints = hudMod.hintsLocked(set, !!(st && st.spectating)); // Exam: no hints (app.js locks)
+    btnHint.hidden = noPractice || noHints;
     btnSkip.hidden = noPractice;
-    psHint.hidden = !!(st && st.spectating) || mode === 'over';
+    psHint.hidden = !!(st && st.spectating) || mode === 'over' || noHints;
     if (st && st.spectating) psUndo.hidden = true;
     if (mode === 'replay') btnUndo.hidden = true;
   }
@@ -409,7 +412,7 @@ export function mountControls(root, { controller, getSettings, setSettings, acti
       }
     } else if (lastGrade && performance.now() < gradeShowUntil) {
       const g = gradeInfo(lastGrade.grade);
-      glance.append(el('span.glance-grade', {}, el('span.grade-chip', { dataset: { tone: g.tone } }, `${g.icon} ${g.label}`), lastGrade.evLossBB > 0.05 ? el('span.muted', {}, ` −${fmtNum(lastGrade.evLossBB, 2)} bb est.`) : null));
+      glance.append(el('span.glance-grade', {}, el('span.grade-chip', { dataset: { tone: g.tone } }, `${g.icon} ${g.label}`), hudMod.lossOf(lastGrade) > 0.05 ? el('span.muted', {}, ` −${fmtNum(lastGrade.evLossBB, 2)} bb${lastGradeExact ? '' : ' est.'}`) : null));
     }
   }
 
@@ -876,6 +879,7 @@ export function mountControls(root, { controller, getSettings, setSettings, acti
   // ------------------------------------------------------------------ render
 
   function render(st) {
+    st = shownState(st); // no result, run-out card or award before the table has shown it
     state = st;
     const m = modeFor(st);
     if (m !== 'act') {
@@ -992,6 +996,7 @@ export function mountControls(root, { controller, getSettings, setSettings, acti
     graded(decision) {
       if (decision && decision.grade) {
         lastGrade = decision.grade;
+        lastGradeExact = hudMod.lossIsExact(decision);
         gradeShowUntil = performance.now() + 2000;
         setTimeout(paintGlance, 2050);
       }

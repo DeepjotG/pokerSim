@@ -13,7 +13,8 @@
 //
 // Shared widgets (overlay.js, review.js, drill.js): icon, miniCard(s), mixBar, gradeChip, ciBar, tierChip, evText,
 // actionLabel. Pure helpers (no DOM, unit-tested in tests/overlay-logic.test.js): sortActions, actionKind,
-// styleRead, readTag, exploitTips, heroTargets, hudNumbers, glanceParts, evBBOf, num.
+// styleRead, readTag, exploitTips, heroTargets, hudNumbers, glanceParts, evBBOf, num, gradesShowNow, heldFeedback,
+// lossIsExact, lossOf, hintsLocked.
 // Everything renders defensively: any advice / tracker field may be missing; nothing ever prints NaN/undefined/null.
 
 import { el } from './dom.js';
@@ -224,6 +225,58 @@ export function glanceParts(advice, state, settings = {}) {
   if (spr !== null && (state ? state.street !== 'preflop' : true)) parts.push({ k: 'spr', text: `SPR ${fmtNum(spr, 1)}` });
   if (!parts.length) return null;
   return { parts, mix: live ? sortActions(advice.actions) : null };
+}
+
+// ------------------------------------------------------------------ coach timing of grades
+
+const GRADE_RANK = ['best', 'in-mix', 'fine', 'inaccuracy', 'mistake', 'blunder'];
+
+/**
+ * Coach timing decides when a decision's grade may show (grade toast, mistake alert, the dock's grade chip): right
+ * after the decision under Live and 'After I act'; under 'After the hand' and 'Off' only once the hand is over.
+ */
+export function gradesShowNow(settings = {}) {
+  return !['afterHand', 'off'].includes(settings.coachTiming);
+}
+
+/**
+ * The feedback held back during a hand (coach timing 'After the hand' / 'Off'), shown once when it is over: one toast
+ * for the worst-graded decision (the latest on ties). { decision, kind: 'grade' } = the grade toast ('After the hand'
+ * with the HUD layer on, as the HUD shows grade toasts); { decision, kind: 'alert' } = the mistake alert when the
+ * worst grade reaches settings.mistakeAlerts; null = nothing to show. Pure.
+ */
+export function heldFeedback(decisions, settings = {}) {
+  const graded = (Array.isArray(decisions) ? decisions : []).filter((d) => d && d.grade && GRADE_RANK.includes(d.grade.grade));
+  if (!graded.length) return null;
+  const rank = (d) => GRADE_RANK.indexOf(d.grade.grade);
+  const worst = graded.reduce((w, d) => (rank(d) >= rank(w) ? d : w));
+  if (settings.coachTiming === 'afterHand' && settings.hud) return { decision: worst, kind: 'grade' };
+  const min = GRADE_RANK.indexOf(settings.mistakeAlerts);
+  if (min >= 0 && rank(worst) >= min) return { decision: worst, kind: 'alert' };
+  return null;
+}
+
+/** A grade's EV loss is exact only when graded against the heads-up jam/fold Nash solution; anything else is an estimate. */
+export function lossIsExact(decision) {
+  return !!(decision && ((decision.grade && decision.grade.exact) || (decision.advice && decision.advice.source === 'NASH_HU')));
+}
+
+/**
+ * The EV (bb) a graded decision gave up, as the practice numbers count it: nothing for a play inside the coach's mix
+ * ('best', 'in-mix'), whose gap to the highest-EV action is a model detail (the coach card shows it as 'Highest EV');
+ * the coach's estimate for a play outside the mix ('fine', 'inaccuracy', 'mistake', 'blunder'); null when unknown.
+ */
+export function lossOf(grade) {
+  const g = grade && typeof grade === 'object' ? grade.grade : null;
+  if (!g) return null;
+  if (g === 'best' || g === 'in-mix') return 0;
+  const l = num(grade.evLossBB);
+  return l === null ? null : Math.max(0, l);
+}
+
+/** The Exam preset promises no hints: no Hint button, no G, no 'Show hint' in the overlay (nothing to hint when watching). */
+export function hintsLocked(settings = {}, spectating = false) {
+  return !!settings && settings.assistPreset === 'exam' && !spectating;
 }
 
 // ------------------------------------------------------------------ DOM widgets
