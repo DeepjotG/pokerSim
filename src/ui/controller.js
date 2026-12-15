@@ -29,7 +29,7 @@
 
 import { Session, payoutsFor } from '../game/session.js';
 import { RNG, randomSeed } from '../core/rng.js';
-import { classifyHand } from '../strategy/handinfo.js';
+import { buildTableState, timelineFor } from '../game/tablestate.js';
 import { createBot, advise, gradeDecision } from './bridge.js';
 import { fmtAmt } from './format.js';
 
@@ -562,27 +562,8 @@ export class Controller {
   }
 
   _timeline(events) {
-    const out = [];
-    let t = 0;
-    let runout = false;
-    for (const e of events) {
-      if (e.type === 'allin-runout') {
-        runout = true;
-        out.push({ event: e, at: t });
-        t += this._dur(700);
-      } else if (e.type === 'street') {
-        t += this._dur(runout ? 900 : 350);
-        out.push({ event: e, at: t });
-        t += this._dur(250);
-      } else if (e.type === 'end') {
-        t += this._dur(e.showdown ? 500 : 200);
-        out.push({ event: e, at: t });
-        t += this._dur(e.showdown ? 1200 : 600);
-      } else {
-        out.push({ event: e, at: t });
-      }
-    }
-    return { timeline: out, duration: t };
+    // one source of truth for animation timings: the multiplayer room paces its table with the same function
+    return timelineFor(events, (ms) => this._dur(ms));
   }
 
   _rebuildLastActions() {
@@ -610,86 +591,18 @@ export class Controller {
   tableState() {
     const s = this.session;
     if (!s) return null;
-    const g = s.game;
-    const h = g.hand;
-    const finished = !h || h.finished;
-    const result = h && h.finished ? h.result : null;
     const spectating = s.hero < 0;
-    const revealAll = this.settings.showBotCards === true || (spectating && this.settings.showBotCards == null);
-    const tabled = !!h && ((result && result.showdown) || !!h.allIn);
-    const live = h ? g.players.filter((p) => p.inHand && !p.folded).length : 0;
-    const heroP = s.hero >= 0 ? g.players[s.hero] : null;
-    const heroInHand = !!(h && heroP && heroP.inHand && !heroP.folded);
-    const L = h && !h.finished && s.isHumanTurn() ? g.legalActions() : null;
-    const mystery = !!this.settings.hideBotTypes && !(s.over && this.settled); // revealed once the table has shown the end
-    const seats = g.players.map((p) => {
-      const bot = s.bots[p.id];
-      const def = bot && bot.def;
-      const isHero = p.id === s.hero;
-      const visible = isHero || revealAll || (tabled && p.inHand && !p.folded && live > 1);
-      const hide = mystery && !isHero;
-      return {
-        seat: p.id,
-        name: p.name,
-        isHero,
-        botId: def && !hide ? def.id : null,
-        avatar: def && !hide ? def.avatar : isHero ? '🙂' : '❔',
-        short: def && !hide ? def.short : isHero ? 'You' : '',
-        style: def && !hide ? def.style : '',
-        tier: def && !hide ? def.tier : null,
-        stack: p.stack,
-        bet: p.bet,
-        contributed: p.contributed,
-        dead: p.dead || 0, // part of `contributed` that is dead money (a big-blind ante: main pot, sets no side-pot level)
-        inHand: !!(h && p.inHand),
-        folded: !!(h && p.folded),
-        allIn: !!(h && p.allIn),
-        busted: s.mode === 'tournament' ? p.stack <= 0 && (!h || !p.inHand || finished) : false,
-        position: h && h.positions ? h.positions[p.id] || '' : '',
-        isDealer: !!h && h.dealer === p.id,
-        isSB: !!h && h.sb === p.id,
-        isBB: !!h && h.bb === p.id,
-        toAct: !!h && !h.finished && h.toAct === p.id,
-        cards: h && p.inHand ? (visible ? p.hole.slice() : [-1, -1]) : null,
-        won: result ? result.won[p.id] : 0,
-        net: result ? result.net[p.id] : 0,
-        winner: !!result && result.won[p.id] > 0,
-        lastAction: this.lastActions.get(p.id) || null,
-        botState: bot && bot.state && !hide ? bot.state : null,
-      };
-    });
-    return {
-      mode: s.mode,
+    return buildTableState(s, {
+      perspective: s.hero,
       phase: this.phase,
       paused: this.paused,
-      spectating,
-      handNumber: h ? h.number : 0,
-      street: h ? h.street : null,
-      board: h ? h.board.slice() : [],
-      pot: g.pot,
-      potBeforeStreet: h ? g.potBeforeStreet : 0,
-      pots: result ? result.pots.map((p) => ({ ...p })) : h ? g.computePots() : [],
-      dealer: h ? h.dealer : -1,
-      sbSeat: h ? h.sb : -1,
-      bbSeat: h ? h.bb : -1,
-      toAct: h && !h.finished ? h.toAct : -1,
-      heroSeat: s.hero,
-      heroInHand,
-      heroHand: heroInHand ? safeClassify(heroP.hole, h.board) : null,
-      smallBlind: g.smallBlind,
-      bigBlind: g.bigBlind,
-      ante: g.ante || 0,
-      level: s.levelInfo,
-      legal: L,
+      lastActions: this.lastActions,
       preAction: this.preAction,
       canUndo: this.canUndo,
-      result,
-      over: s.over,
-      handsPlayed: s.handsPlayed,
+      revealAll: this.settings.showBotCards === true || (spectating && this.settings.showBotCards == null),
+      hideBotTypes: !!this.settings.hideBotTypes,
       settled: this.settled,
-      shownBoard: h ? (h.finished && h.allIn ? h.allIn.board : h.board).slice() : [],
-      seats,
-    };
+    });
   }
 
   // ------------------------------------------------------------------ teardown
@@ -709,14 +622,6 @@ export class Controller {
     this._clearTimers();
     this.listeners.clear();
     this.session = null;
-  }
-}
-
-function safeClassify(hole, board) {
-  try {
-    return classifyHand(hole, board);
-  } catch {
-    return null;
   }
 }
 

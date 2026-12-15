@@ -35,6 +35,9 @@ export function lastActionsFrom(events = []) {
  * @param {boolean} [opts.canUndo]
  * @param {boolean} [opts.revealAll]     every hole card face up (single-player "show bot cards" / watching bots)
  * @param {boolean} [opts.hideBotTypes]  Mystery: bot seats carry no id/avatar/style/tier/state until the session is over
+ *                                       and the table has shown its end (`settled`)
+ * @param {boolean} [opts.settled]       the table has finished animating the current events (default true); while
+ *                                       false, result-dependent UI keeps showing the previous moment
  * @param {boolean} [opts.classify]      include heroHand, the perspective's hand label (default true). Multiplayer
  *                                       passes false: the label is a coach feature, computed in the browser.
  * @param {boolean} [opts.botStates]     include the bots' UI state (moods, reads, ...: Coach & Stats material; default
@@ -57,7 +60,8 @@ export function buildTableState(session, opts = {}) {
   const heroP = me >= 0 ? g.players[me] || null : null;
   const heroInHand = !!(h && heroP && heroP.inHand && !heroP.folded);
   const L = h && !h.finished && me >= 0 && h.toAct === me ? g.legalActions() : null;
-  const mystery = !!opts.hideBotTypes && !s.over;
+  const settled = opts.settled !== false;
+  const mystery = !!opts.hideBotTypes && !(s.over && settled); // revealed once the table has shown the end
   const lastActions = toMap(opts.lastActions !== undefined && opts.lastActions !== null ? opts.lastActions : lastActionsFrom(h ? h.events : []));
   const meta = Array.isArray(opts.seatMeta) ? opts.seatMeta : null;
   const seats = g.players.map((p) => {
@@ -78,6 +82,7 @@ export function buildTableState(session, opts = {}) {
       stack: p.stack,
       bet: p.bet,
       contributed: p.contributed,
+      dead: p.dead || 0, // part of `contributed` that is dead money (a big-blind ante: main pot, sets no side-pot level)
       inHand: !!(h && p.inHand),
       folded: !!(h && p.folded),
       allIn: !!(h && p.allIn),
@@ -133,6 +138,8 @@ export function buildTableState(session, opts = {}) {
     result,
     over: s.over,
     handsPlayed: s.handsPlayed,
+    settled,
+    shownBoard: h ? (h.finished && h.allIn ? h.allIn.board : h.board).slice() : [],
     seats,
   };
 }

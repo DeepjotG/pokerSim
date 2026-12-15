@@ -64,6 +64,8 @@ export function rejectUpgrade(socket, status, text = STATUS_TEXT[status] || 'Err
  * request with an HTTP error (400, 405, or 426 for an unsupported version).
  * @param {object} [opts] { maxPayload (bytes, default 16 KiB), pingInterval (ms, default 30000, 0 = off),
  *                          maxBuffered (bytes of unsent data before the peer is dropped, default 4 MiB),
+ *                          maxFragments (frames one fragmented message may span, default 64),
+ *                          maxPings (pings answered per 10 s before the peer is dropped, default 30),
  *                          closeTimeout (ms to wait for the peer's close frame, default 3000) }
  */
 export function acceptUpgrade(req, socket, head, opts = {}) {
@@ -102,12 +104,15 @@ function reasonBytes(reason, max = 123) {
  * 'error' (err, informational: the connection closes right after). Never throws from socket callbacks.
  */
 export class WebSocket extends EventEmitter {
-  constructor(socket, head = EMPTY, { maxPayload = 16 * 1024, pingInterval = 30_000, maxBuffered = 4 * 1024 * 1024, closeTimeout = 3000 } = {}) {
+  constructor(socket, head = EMPTY, { maxPayload = 16 * 1024, pingInterval = 30_000, maxBuffered = 4 * 1024 * 1024, maxFragments = 64, maxPings = 30, closeTimeout = 3000 } = {}) {
     super();
     this.socket = socket;
     this.readyState = OPEN;
     this.maxPayload = maxPayload;
     this.maxBuffered = maxBuffered;
+    this.maxFragments = maxFragments; // bounds a fragmented message by frame count too (empty fragments cost memory)
+    this.maxPings = maxPings;
+    this._pings = { since: 0, n: 0 };
     this.closeTimeout = closeTimeout;
     this.closeCode = null;
     this.closeReason = '';
@@ -137,13 +142,7 @@ export class WebSocket extends EventEmitter {
   /** Send a text message. Returns false when the connection is not open (or was just dropped by the guard). */
   send(text) {
     if (this.readyState !== OPEN) return false;
-    this._sendFrame(0x1, Buffer.from(String(text), 'utf8'));
-    if (this.socket.writableLength > this.maxBuffered) {
-      // the peer stopped reading: drop it rather than buffering without limit (it can reconnect and resume)
-      this.terminate();
-      return false;
-    }
-    return true;
+    return this._sendFrame(0x1, Buffer.from(String(text), 'utf8'));
   }
 
   ping(payload = EMPTY) {
@@ -232,7 +231,16 @@ export class WebSocket extends EventEmitter {
       this.socket.write(len ? Buffer.concat([header, payload]) : header);
     } catch {
       /* the socket is closing; 'close' follows */
+      return false;
     }
+    if (this.socket.writableLength > this.maxBuffered) {
+      // the peer stopped reading (text, pongs or anything else piling up): drop it rather than buffering without
+      // limit — it can reconnect and resume
+      this._failed = true;
+      this.terminate();
+      return false;
+    }
+    return true;
   }
 
   /** Fail the connection: send a close frame with `code` and drop the TCP connection. */
@@ -316,13 +324,17 @@ export class WebSocket extends EventEmitter {
   _onFrame(fin, opcode, payload) {
     if (opcode === 0x8) return this._onCloseFrame(payload);
     if (opcode === 0x9) {
-      if (this.readyState === OPEN) this._sendFrame(0xa, payload); // pong with the same application data
+      const now = Date.now();
+      if (now - this._pings.since > 10_000) this._pings = { since: now, n: 0 };
+      if (++this._pings.n > this.maxPings) return this._failParse(1008, 'too many pings');
+      if (this.readyState === OPEN) return this._sendFrame(0xa, payload); // pong with the same application data
       return true;
     }
     if (opcode === 0xa) return true; // pong: liveness is tracked on every byte received
     if (this.readyState !== OPEN) return true; // data after our close frame is ignored
     if (opcode === 0x0) {
       if (!this._frag) return this._failParse(1002, 'unexpected continuation frame');
+      if (this._frag.parts.length >= this.maxFragments) return this._failParse(1009, 'message has too many fragments');
       this._frag.parts.push(payload);
       this._frag.size += payload.length;
       if (!fin) return true;

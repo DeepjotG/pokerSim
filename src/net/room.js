@@ -523,6 +523,13 @@ export class Room {
       botStates: this._coachFor(seat), // bot moods / reads (overlay material) only for coach users
       seatMeta: meta,
     });
+    const h = this.session.hand;
+    const st = seat >= 0 ? this.seats[seat] : null;
+    if (h && st && (st.since || 0) > h.number && state.seats[seat]) {
+      // the seat's cards in this hand belonged to the previous occupant
+      state.seats[seat].cards = null;
+      state.heroInHand = false;
+    }
     if (cache) cache.set(seat, state);
     return state;
   }
@@ -668,7 +675,9 @@ export class Room {
     }
     const taken = this.seats.filter((s, k) => k !== i && s.kind !== 'open').map((s) => s.name);
     const name = uniqueName(sanitizeName(msg.name, `Player ${i + 1}`), taken);
-    Object.assign(this.seats[i], seatRecord('human', name, { token: randomToken(), pendingJoin: this.started }));
+    // `since`: the first hand this occupant is dealt into; the seat's cards of any earlier hand were someone else's
+    const since = this.started && this.session ? this.session.game.handNumber + 1 : 0;
+    Object.assign(this.seats[i], seatRecord('human', name, { token: randomToken(), pendingJoin: this.started, since }));
     if (this.session) this.session.game.players[i].name = name; // an open seat is never in the hand
     this._toast(`${name} joined the table`);
     this._bind(c, i);
@@ -969,6 +978,10 @@ export class Room {
         // left or removed: the chips leave with the player and the seat opens
         this.ledger.cashOuts += p.stack + st.reserved;
         p.stack = 0;
+        // the leaver's cards go with them: the finished hand stays on the felt, and a newcomer may take this seat
+        p.hole = [];
+        p.inHand = false;
+        p.folded = true;
         p.name = OPEN_NAME;
         p.buyIn = null;
         p.rebuys = 0;

@@ -372,3 +372,70 @@ test('backpressure guard: a peer that stops reading is dropped instead of buffer
   assert.equal(sock.destroyed, true);
   return new Promise((r) => setTimeout(r, 10)).then(() => assert.equal(closed, 1006));
 });
+
+test('a fragmented message may span at most 64 frames: empty-fragment floods close with 1009', async () => {
+  const { server, port } = await echoServer();
+  try {
+    const ok = await rawConnect(port);
+    ok.send(0x1, text('a'), { fin: false });
+    for (let i = 0; i < 62; i++) ok.send(0x0, Buffer.alloc(0), { fin: false });
+    ok.send(0x0, text('b'), { fin: true }); // 64 frames in all: accepted
+    const echo = await ok.nextFrame();
+    assert.equal(echo.opcode, 0x1);
+    assert.equal(echo.payload.toString(), 'ab');
+    ok.close();
+
+    const bad = await rawConnect(port);
+    bad.send(0x1, text('a'), { fin: false });
+    for (let i = 0; i < 64; i++) bad.send(0x0, Buffer.alloc(0), { fin: false }); // the 65th frame trips the cap
+    const closed = await bad.closeFrame();
+    assert.equal(closed.code, 1009);
+    await bad.waitFor(() => bad.ended);
+  } finally {
+    server.close();
+  }
+});
+
+test('ping flood: more than 30 pings in 10 s closes with 1008 after answering the first 30', async () => {
+  const { server, port } = await echoServer();
+  try {
+    const c = await rawConnect(port);
+    for (let i = 0; i < 31; i++) c.send(0x9, text(`p${i}`));
+    let pongs = 0;
+    let close = null;
+    for (;;) {
+      const f = await c.nextFrame();
+      if (!f) break;
+      if (f.opcode === 0xa) pongs++;
+      if (f.opcode === 0x8) {
+        close = f.payload.readUInt16BE(0);
+        break;
+      }
+    }
+    assert.equal(pongs, 30);
+    assert.equal(close, 1008);
+  } finally {
+    server.close();
+  }
+});
+
+test('pongs count toward the unread-output guard: a peer that pings but never reads is dropped', async () => {
+  const sock = new EventEmitter();
+  sock.writableLength = 0;
+  sock.write = (b) => {
+    sock.writableLength += b.length; // nothing is ever flushed
+    return false;
+  };
+  sock.end = () => {};
+  sock.destroyed = false;
+  sock.destroy = () => {
+    sock.destroyed = true;
+    queueMicrotask(() => sock.emit('close'));
+  };
+  const ws = new ServerSocket(sock, Buffer.alloc(0), { maxBuffered: 1000, maxPings: 1000, pingInterval: 0 });
+  ws.on('error', () => {});
+  const ping = RawClient.prototype.frame.call(null, 0x9, Buffer.alloc(125, 7));
+  for (let i = 0; i < 50 && !sock.destroyed; i++) sock.emit('data', ping);
+  assert.equal(sock.destroyed, true, 'the guard dropped the peer');
+  assert.ok(sock.writableLength <= 1000 + 127, `buffered ${sock.writableLength} bytes`);
+});

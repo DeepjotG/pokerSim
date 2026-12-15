@@ -41,6 +41,7 @@ function optsOf(c) {
     canUndo: c.canUndo,
     revealAll: c.settings.showBotCards === true || (spectating && c.settings.showBotCards == null),
     hideBotTypes: c.settings.hideBotTypes,
+    settled: c.settled,
   };
 }
 
@@ -113,11 +114,15 @@ test('buildTableState = Controller.tableState() for the hero: cash, 6-max, many 
 test('buildTableState = Controller.tableState(): Sit & Go with eliminations, the hero in the middle seat', () => {
   const seats = BOTS.map((id) => ({ name: id, botId: id }));
   seats.splice(3, 0, { name: 'You', human: true });
-  const checks = playAndCompare({
-    cfg: { mode: 'tournament', seats, startingStack: 600, handsPerLevel: 4, stopWhenHeroBusts: false, seed: 5 },
-    hands: 120,
-    seed: 2,
-  });
+  // several tournaments: one seeded SNG can end within a few dozen hands
+  let checks = 0;
+  for (const seed of [5, 6, 7, 8, 9]) {
+    checks += playAndCompare({
+      cfg: { mode: 'tournament', seats, startingStack: 600, handsPerLevel: 4, stopWhenHeroBusts: false, seed },
+      hands: 120,
+      seed: seed - 3,
+    });
+  }
   assert.ok(checks > 300, `compared ${checks} states`);
 });
 

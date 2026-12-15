@@ -91,6 +91,21 @@ class Checker {
     this.tabledSeen = new Map(); // recipient seat -> other players' tabled hands seen
     this.botStatesSeen = 0;
     this.ownCardsSeen = 0;
+    // hand number -> seat -> { token, hole }: who was dealt which cards, recorded when the hand is dealt. Own-card
+    // checks compare against this (not against the live engine seat, which a newcomer may inherit).
+    this.dealt = new Map();
+  }
+
+  /** Record the deal of the hand that just started (called right after Room._deal). */
+  recordDeal() {
+    const room = this.room;
+    const h = room.session && room.session.hand;
+    if (!h || this.dealt.has(h.number)) return;
+    const m = new Map();
+    room.session.game.players.forEach((p, i) => {
+      if (p.inHand && p.hole.length === 2) m.set(i, { token: room.seats[i].token, hole: [...p.hole] });
+    });
+    this.dealt.set(h.number, m);
   }
 
   fail(text) {
@@ -195,7 +210,15 @@ class Checker {
       }
       assert.ok(h && p.inHand, `cards for seat ${x.seat}, not dealt in`);
       if (x.seat === r) {
-        assert.deepEqual(x.cards, p.hole, 'own cards');
+        // entitlement, not equality with the engine: these must be the cards dealt to THIS person in this hand.
+        // The first state of a hand is broadcast by the deal itself (a connected player is required to deal), so
+        // recording at first sight captures who was seated when the cards were dealt.
+        if (!this.dealt.has(h.number)) this.recordDeal();
+        const d = this.dealt.get(h.number);
+        const mine = d && d.get(r);
+        assert.ok(mine, `seat ${r} shown cards of hand ${h.number}, which it was not dealt`);
+        assert.equal(mine.token, room.seats[r].token, `seat ${r}'s new occupant shown the previous occupant's cards`);
+        assert.deepEqual(x.cards, mine.hole, 'own cards are the ones dealt');
         this.ownCardsSeen++;
         continue;
       }
@@ -337,6 +360,12 @@ function makeTable({ seats, mode = 'cash', options = {}, cfg = {}, seed = 1, pac
   const T = { sch, logs: [], players: [], req };
   T.room = new Room({ code: CODE, cfg: req.cfg, options: req.options, hostName: req.hostName, scheduler: sch, now: () => sch.now, rng: new RNG(seed), pace, log: (...a) => T.logs.push(a.map((x) => (x && x.stack) || String(x)).join(' ')) });
   T.checker = new Checker(T.room);
+  const deal = T.room._deal.bind(T.room);
+  T.room._deal = (...a) => {
+    const out = deal(...a);
+    T.checker.recordDeal();
+    return out;
+  };
   T.conn = (label, token) => {
     const c = new FakeConn(T, label);
     c.hello(token);
@@ -851,11 +880,18 @@ test('Sit & Go to completion: unfilled seats removed, eliminations, busted human
   assert.equal(late.conn.log[0].t, 'welcome');
 
   run(T, () => T.room.over, 5_000_000);
+  // a player the chaos monkey had just disconnected comes back after the end: the resume replays the result
+  for (const p of [host, ann, bob, late]) if (!p.conn) p.connect();
   const standings = host.conn.last('gameOver').standings;
   assert.equal(standings.length, 6);
-  assert.deepEqual(standings.map((x) => x.place), [1, 2, 3, 4, 5, 6]);
+  // competition ranking: players who bust on the same hand with equal starting stacks share a place (1,2,2,4...)
+  const places = standings.map((x) => x.place);
+  assert.equal(places[0], 1);
+  places.forEach((pl, i) => assert.equal(pl, 1 + places.filter((q) => q < pl).length, `place ${pl} at ${i}`));
   assert.equal(standings[0].chips, 6 * 1500, 'the winner has every chip');
-  assert.deepEqual(standings.map((x) => x.prize), payoutsFor(6).concat([0, 0, 0, 0, 0, 0]).slice(0, 6));
+  const prizes = standings.map((x) => x.prize);
+  if (new Set(places).size === places.length) assert.deepEqual(prizes, payoutsFor(6).concat([0, 0, 0, 0, 0, 0]).slice(0, 6));
+  assert.ok(Math.abs(prizes.reduce((a, b) => a + b, 0) - 1) < 1e-9, 'the prizes add up to the pool');
   for (const p of [host, ann, bob, late]) assert.equal(p.conn.all('gameOver').length, 1, `${p.name} got the result`);
   // busted humans: told privately ('bad'), never asked to act again, kept receiving the table
   const busted = [host, ann, bob].filter((p) => p.bustedAt !== null);
@@ -985,6 +1021,51 @@ test('cash seats: join mid-game (dealt in next hand), leave and kick between han
   assert.ok(a.ok);
   assert.equal(a.inPlay + a.reserved, a.buyIns - a.cashOuts);
   healthy(T);
+});
+
+test("a newcomer in a just-vacated cash seat never sees the previous occupant's cards (leave and kick)", () => {
+  for (const how of ['leave', 'kick']) {
+    const T = makeTable({ seats: [HOST, OPEN, bot('callbot')], options: { timer: 0 }, cfg: { startingStack: 200, smallBlind: 1, bigBlind: 2 }, seed: 3 });
+    const host = T.conn('host', T.room.hostToken);
+    const ann = T.conn('ann');
+    ann.say({ t: 'join', name: 'Ann' });
+    const reply = (c, play) => (m) => {
+      if (m.t !== 'yourTurn') return;
+      T.sch.schedule(() => {
+        if (T.room.turn && T.room.turn.id === m.turn && !c.gone) c.say({ t: 'act', turn: m.turn, action: play(m.legal) });
+      }, 0);
+    };
+    host.onMsg = reply(host, (L) => (L.canRaise ? { type: 'raise', amount: L.minRaiseTo } : { type: L.toCall > 0 ? 'call' : 'check' }));
+    ann.onMsg = reply(ann, (L) => ({ type: L.toCall > 0 ? 'fold' : 'check' }));
+    host.say({ t: 'start' });
+    const g = () => T.room.session.game;
+    // a finished hand in which Ann was dealt in and her cards were never shown
+    run(T, () => {
+      const h = T.room.session && T.room.session.hand;
+      const p = h && g().players[1];
+      return !!(h && h.finished && T.room._endedHand === h.number && p.inHand && !(h.result.showdown && !p.folded));
+    });
+    const hand = T.room.session.hand.number;
+    const annCards = [...g().players[1].hole];
+    assert.equal(annCards.length, 2);
+    if (how === 'leave') ann.say({ t: 'leave' });
+    else host.say({ t: 'kick', seat: 1 });
+    // the host steps away: nobody can be dealt in, so the table waits with that hand on the felt and seat 1 open
+    host.drop();
+    run(T, () => T.room.seats[1].kind === 'open' && T.room.waiting);
+    assert.equal(T.room.session.hand.number, hand, 'the finished hand is still the current one');
+    const bob = T.conn('bob');
+    bob.say({ t: 'join', name: 'Bob' });
+    assert.equal(bob.seat, 1, `${how}: Bob took the vacated seat`);
+    const states = bob.log.filter((m) => m.state && m.state.handNumber === hand).map((m) => m.state);
+    assert.ok(states.length > 0, 'Bob was sent the table');
+    for (const st of states) {
+      assert.equal(st.seats[1].cards, null, `${how}: no cards for Bob's seat in hand ${hand}`);
+      assert.equal(st.heroInHand, false);
+    }
+    assert.ok(!JSON.stringify(bob.log).includes(JSON.stringify(annCards)), `${how}: Ann's cards never reach Bob`);
+    healthy(T);
+  }
 });
 
 test('before the start: kick frees the seat, the host cannot leave, start needs two players', () => {
