@@ -1,7 +1,8 @@
 // PokerSim server: the app's files and multiplayer tables (src/net/server.js). Zero dependencies.
 //
 //   npm start       http://localhost:8080, reachable from this computer only (single player, or hosting through a tunnel)
-//   npm run host    also reachable from your network: friends open the http://<your LAN address>:8080 it prints
+//   npm run host    (node scripts/serve.js --lan) also reachable from your network: friends open the
+//                   http://<your LAN address>:8080 it prints
 //
 // Environment: PORT (default 8080), HOST (default 127.0.0.1; 0.0.0.0 = every network interface).
 // Only the app's public files are served (index.html, favicon, css/, src/, dev/): never dotfiles, .git,
@@ -16,7 +17,8 @@ import { attachMultiplayer, lanUrls } from '../src/net/server.js';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url)).replace(/[\\/]+$/, '');
 const PORT = Number(process.env.PORT || 8080);
-const HOST = process.env.HOST || '127.0.0.1';
+// --lan (npm run host): every network interface, so friends on the same network can join; works on every OS
+const HOST = process.argv.includes('--lan') ? '0.0.0.0' : process.env.HOST || '127.0.0.1';
 
 const TYPES = {
   '.html': 'text/html; charset=utf-8',

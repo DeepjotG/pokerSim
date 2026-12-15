@@ -355,7 +355,7 @@ async function modeMatrix(page, tag) {
     const after = await refs();
     assert(JSON.stringify(after) === JSON.stringify([before[4], ...before.slice(0, 4)]), `move right turns the ring: ${before} -> ${after}`);
     assert((await seatName(page, 'seat-2')) === 'Big Fish', 'the typed name moves with its bot');
-    await page.waitForFunction(() => /On your left: .+\. On your right: .+\./.test(document.querySelector('#lobby [role="status"]').textContent));
+    await page.waitForFunction(() => /On your left: .+\. On your right: .+\./.test(document.querySelector('#lobby .lb-sr[role="status"]').textContent));
     const data = await sitDown(page);
     assert(data.session.seats[3].name === 'Big Fish', `typed name at the table: ${data.session.seats.map((s) => s.name)}`);
     assert(data.session.seats[1].botId === after[0] && data.session.seats[5].botId === after[4], 'session seat order follows the preview');

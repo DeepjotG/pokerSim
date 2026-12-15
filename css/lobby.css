@@ -2712,3 +2712,45 @@
     transition: none !important;
   }
 }
+
+/* Play with friends (multiplayer) */
+.lb-mp-join {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 10px;
+}
+.lb-mp-row {
+  display: flex;
+  gap: 8px;
+}
+.lb-mp-code {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: var(--mono, monospace);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+.lb-mp-msg {
+  margin: 0;
+  min-height: 1.1em;
+  font-size: 0.86rem;
+}
+.lb-mp-msg.is-error {
+  color: var(--lb-danger, var(--bad));
+}
+.lb-host-wrap {
+  margin-top: 12px;
+}
+.lb-host {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 10px;
+}
+.lb-host #mp-create {
+  align-self: flex-start;
+}
+.lb-mp-server {
+  color: var(--meh);
+}

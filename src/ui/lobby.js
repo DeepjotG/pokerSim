@@ -11,6 +11,8 @@
 //   onStart({ session: <Session cfg>, settings: <settings patch>, label, setup })
 //   quickGame() -> the same game object for the last setup (store 'lastSetup'; first run: 6-max cash, 100 bb, Mixed
 //   table, Clean assists). Pure (no DOM): Node tests use it and buildGame(setup).
+//   onHost(game, { room, token }) -> called after 'Play with friends › Create table' made a room on the server;
+//   hostRequest(game, opts) builds that request (pure).
 // The pure part (normalizeSetup, buildGame, presets, labels) has no DOM access at import time.
 
 import { BOTS, TABLE_PRESETS, getBot } from './bridge.js';
@@ -22,6 +24,7 @@ import { avatarEl } from './avatar.js';
 import { fmtNum, SOURCE_TEXT } from './format.js';
 import { openBotPicker } from './botpicker.js';
 import { openBotBuilder, loadCustomBots, saveCustomBots, customSeatCfg, customDef, botAvatar, pipsEl, tierLabel, CUSTOM_PREFIX } from './botbuilder.js';
+import { normalizeRoomCode, sanitizeName, TIMER_OPTIONS, DEFAULT_TIMER, ROOM_CODE_ALPHABET } from '../net/protocol.js';
 
 // ------------------------------------------------------------------ options
 
@@ -390,6 +393,74 @@ export function quickGame() {
   return buildGame(lastSetup() || DEFAULT_SETUP);
 }
 
+// ------------------------------------------------------------------ play with friends (multiplayer)
+
+/** Seats other than the host's (seat 0), furthest from the host first: friends sit across the table. */
+export function friendSeatOrder(n) {
+  const idx = [];
+  for (let i = 1; i < n; i++) idx.push(i);
+  const dist = (i) => Math.min(i, n - i);
+  return idx.sort((a, b) => dist(b) - dist(a) || a - b);
+}
+
+/** Can friends play this setup? Cash, Sit & Go and heads-up can be hosted; the drill and Watch bots cannot. */
+export const canHost = (setup) => !!setup && ['cash', 'sng', 'hu'].includes(setup.mode);
+
+/**
+ * The POST /api/rooms body for a lobby game: the host keeps seat 0, the `friends` seats furthest from the host are
+ * left open for friends, every other seat keeps its bot. `options` are the room's rules.
+ */
+export function hostRequest(game, { name = 'Host', friends = 1, timer = DEFAULT_TIMER, botSpeed = 'normal', guestCoach = false } = {}) {
+  const s = game.session;
+  const n = s.seats.length;
+  const k = Math.max(1, Math.min(n - 1, Math.round(Number(friends)) || 1));
+  const open = new Set(friendSeatOrder(n).slice(0, k));
+  const seats = s.seats.map((seat, i) => {
+    if (i === 0) return { human: true };
+    if (open.has(i)) return { open: true };
+    const out = { name: seat.name, botId: seat.botId };
+    if (seat.bot) out.bot = { base: seat.bot.base, params: { ...seat.bot.params }, name: seat.bot.name };
+    if (Number.isFinite(seat.stack)) out.stack = seat.stack;
+    return out;
+  });
+  const tournament = s.mode === 'tournament';
+  const cfg = { mode: tournament ? 'tournament' : 'cash', seats, anteType: s.anteType === 'bb' ? 'bb' : 'classic', startingStack: s.startingStack };
+  if (tournament) Object.assign(cfg, { schedule: s.schedule.map((l) => [...l]), handsPerLevel: s.handsPerLevel });
+  else Object.assign(cfg, { smallBlind: s.smallBlind, bigBlind: s.bigBlind, ante: s.ante || 0, autoRebuy: s.autoRebuy !== false });
+  return {
+    name: sanitizeName(name, 'Host') || 'Host',
+    cfg,
+    options: { timer: TIMER_OPTIONS.includes(timer) ? timer : DEFAULT_TIMER, botSpeed: botSpeed === 'fast' ? 'fast' : 'normal', guestCoach: !!guestCoach, hideBotTypes: !!(game.settings && game.settings.hideBotTypes) },
+  };
+}
+
+/** The table code in what the player typed or pasted (a code, or a whole invite link), upper-cased. */
+export function codeFromInput(text) {
+  const raw = String(text || '').trim();
+  const m = /[?&]room=([A-Za-z0-9]+)/.exec(raw);
+  return (m ? m[1] : raw).replace(/[\s-]/g, '').toUpperCase();
+}
+
+/** fetch() with a timeout; resolves { ok, status, body } and never throws (status 0: the server is not reachable). */
+async function apiFetch(path, { method = 'GET', body = null, timeout = 4000 } = {}) {
+  const ctl = typeof AbortController === 'function' ? new AbortController() : null;
+  const timer = ctl ? setTimeout(() => ctl.abort(), timeout) : null;
+  try {
+    const res = await fetch(path, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined, signal: ctl ? ctl.signal : undefined, cache: 'no-store' });
+    let data = null;
+    try {
+      data = await res.json();
+    } catch {
+      data = null;
+    }
+    return { ok: res.ok, status: res.status, body: data };
+  } catch {
+    return { ok: false, status: 0, body: null };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 // ------------------------------------------------------------------ preview geometry
 
 // Seat centres (percent of the felt box) for n players, evenly spaced along a stadium-shaped rail (width = aspect x
@@ -482,7 +553,7 @@ let instances = 0;
 const PREVIEW_ASPECT = 2; // keep in step with .lb-felt's aspect-ratio in css/lobby.css
 
 export function mountLobby(root, opts = {}) {
-  const { onStart = () => {}, getSettings = () => ({}), canResume = null, onResume = null, onOpenSettings = null } = opts;
+  const { onStart = () => {}, onHost = null, getSettings = () => ({}), canResume = null, onResume = null, onOpenSettings = null } = opts;
   ensureStylesheet();
   const N = ++instances;
   const id = (s) => `lb${N}-${s}`;
@@ -853,8 +924,161 @@ export function mountLobby(root, opts = {}) {
     seatNote,
     el('div.lb-summary', {}, sumTitle, sumList),
   );
+  // ---- 0. play with friends (needs the PokerSim server: npm start, or npm run host for other devices)
+  const hostSaved = load('mpHost', null) || {};
+  const host = {
+    name: typeof hostSaved.name === 'string' ? hostSaved.name : typeof load('mpName', '') === 'string' ? load('mpName', '') : '',
+    friends: Number.isFinite(hostSaved.friends) ? hostSaved.friends : 1,
+    timer: TIMER_OPTIONS.includes(hostSaved.timer) ? hostSaved.timer : DEFAULT_TIMER,
+    botSpeed: hostSaved.botSpeed === 'fast' ? 'fast' : 'normal',
+    guestCoach: hostSaved.guestCoach === true,
+  };
+  const saveHost = () => save('mpHost', { ...host });
+  const codeInput = el('input#mp-code.lb-text.lb-mp-code', { type: 'text', maxlength: '64', autocomplete: 'off', autocapitalize: 'characters', spellcheck: 'false', enterkeyhint: 'go', placeholder: 'e.g. K7QM2P', 'aria-describedby': 'mp-code-msg' });
+  const joinBtn = el('button#mp-join.lb-btn.lb-btn-primary', { type: 'submit' }, 'Join');
+  const joinMsg = el('p#mp-code-msg.lb-mp-msg', { role: 'status' });
+  const joinForm = el('form.lb-mp-join', { novalidate: true }, el('label.lb-label', { for: 'mp-code' }, 'Join a friend’s table'), el('div.lb-mp-row', {}, codeInput, joinBtn), el('p.lb-hint', {}, 'Type the 6-character code, or paste the invite link.'), joinMsg);
+  codeInput.addEventListener('input', () => {
+    const c = codeFromInput(codeInput.value);
+    joinMsg.classList.remove('is-error');
+    joinMsg.textContent = [...c].some((ch) => !ROOM_CODE_ALPHABET.includes(ch)) ? 'Codes never use I, L, O, 0 or 1.' : '';
+  });
+  joinForm.addEventListener('submit', safe(async (e) => {
+    e.preventDefault();
+    const code = normalizeRoomCode(codeFromInput(codeInput.value));
+    const say = (t, err = true) => {
+      joinMsg.textContent = t;
+      joinMsg.classList.toggle('is-error', err);
+    };
+    if (!code) return say('Codes have 6 letters and digits, like K7QM2P.');
+    joinBtn.disabled = true;
+    joinBtn.textContent = 'Checking…';
+    const r = await apiFetch(`/api/rooms/${code}`);
+    joinBtn.disabled = false;
+    joinBtn.textContent = 'Join';
+    if (r.status === 404) return say(`No table with code ${code}. Check it, or ask the host for a new link.`);
+    if (!r.ok) return say(r.status === 0 ? 'Multiplayer needs the PokerSim server: start it with npm start (or npm run host).' : 'The server did not answer: try again.');
+    if (r.body && r.body.over) return say('That game has finished.');
+    location.assign(`/?room=${code}`);
+  }));
+
+  const hostName = el('input#mp-host-name.lb-text', { type: 'text', maxlength: '20', autocomplete: 'nickname', placeholder: 'Your name' });
+  hostName.value = host.name;
+  hostName.addEventListener('input', () => {
+    host.name = hostName.value;
+    saveHost();
+  });
+  const friendRadios = radios('friends', [1, 2, 3, 4, 5, 6, 7, 8].map((v) => ({ value: v, label: String(v) })), (v) => {
+    host.friends = v;
+    saveHost();
+    renderHost();
+  }, { cls: 'lb-seg-chips', label: 'Seats for friends' });
+  const friendHint = el('p.lb-hint');
+  const timerRadios = radios('timer', TIMER_OPTIONS.map((v) => ({ value: v, label: v ? `${v} s` : 'Off' })), (v) => {
+    host.timer = v;
+    saveHost();
+    renderHost();
+  }, { label: 'Action timer' });
+  const timerHint = el('p.lb-hint');
+  const botSpeedRadios = radios('botspeed', [{ value: 'normal', label: 'Normal' }, { value: 'fast', label: 'Fast' }], (v) => {
+    host.botSpeed = v;
+    saveHost();
+  }, { label: 'Bot speed' });
+  const guestCoachToggle = toggle('Friends get their own private coach', 'Your coach is always private: nobody else sees it.', (v) => {
+    host.guestCoach = v;
+    saveHost();
+  });
+  const createBtn = el('button#mp-create.lb-btn.lb-btn-primary', { type: 'button' }, 'Create table');
+  const createMsg = el('p.lb-mp-msg', { role: 'status' });
+  const hostNote = el('p.lb-hint.lb-host-note');
+  const hostBody = el(
+    'div.lb-host',
+    {},
+    el('div.lb-field', {}, el('label.lb-label', { for: 'mp-host-name' }, 'Your name'), hostName, el('p.lb-hint', {}, 'Shown to everyone at the table.')),
+    field('Seats for friends', friendRadios, { hint: friendHint }),
+    field('Action timer', timerRadios, { hint: timerHint }),
+    field('Bot speed', botSpeedRadios),
+    el('div.lb-field', {}, guestCoachToggle.el),
+    hostNote,
+    createMsg,
+    createBtn,
+  );
+  const hostDetails = el('details.lb-details.lb-host-wrap', {}, el('summary', {}, 'Host a table for friends'), hostBody);
+  const serverNote = el('p.lb-hint.lb-mp-server', { hidden: true });
+  const secFriends = section('friends', 'Play with friends', el('p.lb-hint', {}, 'Your friends join from their own browser. Only you see your coach.'), joinForm, hostDetails, serverNote);
+
+  function renderHost() {
+    const s = state;
+    const n = seatCount(s);
+    const ok = canHost(s);
+    const max = Math.max(1, n - 1);
+    host.friends = Math.max(1, Math.min(max, host.friends));
+    friendRadios.set(host.friends);
+    for (const [v, input] of friendRadios.inputs) {
+      input.disabled = Number(v) > max;
+      input.closest('label').hidden = Number(v) > max;
+    }
+    const bots = n - 1 - host.friends;
+    friendHint.textContent = bots === 0 ? 'No bots: every other seat is for a friend.' : `The other ${bots === 1 ? 'seat gets a bot' : `${bots} seats get bots`} (from Opponents below).`;
+    timerRadios.set(host.timer);
+    timerHint.textContent = host.timer ? 'Out of time: check if possible, otherwise fold.' : 'No clock. Best when everyone is in the same room.';
+    botSpeedRadios.set(host.botSpeed);
+    for (const [, input] of botSpeedRadios.inputs) {
+      input.disabled = bots === 0;
+      input.closest('label').classList.toggle('is-disabled', bots === 0);
+    }
+    guestCoachToggle.set(host.guestCoach);
+    hostNote.textContent = ok ? `Uses the table set up below: ${setupLabel(s)}. Take-backs and speed changes are off at a shared table.` : 'Pick Cash game, Sit & Go or Heads-up below to host a table for friends.';
+    createBtn.disabled = !ok;
+  }
+
+  createBtn.addEventListener('click', safe(async () => {
+    const say = (t, err = true) => {
+      createMsg.textContent = t;
+      createMsg.classList.toggle('is-error', err);
+    };
+    const name = sanitizeName(hostName.value, '');
+    if (!name) {
+      say('Enter your name first.');
+      hostName.focus();
+      return;
+    }
+    if (!canHost(state)) return say('Pick Cash game, Sit & Go or Heads-up to host.');
+    const game = buildGame(state, { customBots });
+    const body = hostRequest(game, { name, friends: host.friends, timer: host.timer, botSpeed: host.botSpeed, guestCoach: host.guestCoach });
+    createBtn.disabled = true;
+    createBtn.textContent = 'Creating…';
+    say('', false);
+    const r = await apiFetch('/api/rooms', { method: 'POST', body, timeout: 6000 });
+    createBtn.disabled = false;
+    createBtn.textContent = 'Create table';
+    if (r.status === 201 && r.body && r.body.room) {
+      save('mpName', name);
+      rememberSetup();
+      if (typeof onHost === 'function') onHost(game, { room: r.body.room, token: r.body.token });
+      return;
+    }
+    if (r.status === 0) return say('Multiplayer needs the PokerSim server: start it with npm start (or npm run host).');
+    if (r.status === 429) return say((r.body && r.body.text) || 'Too many tables were created from here. Wait a minute and try again.');
+    if (r.status === 503) return say('The server has too many tables open. Try again later.');
+    say((r.body && (r.body.text || r.body.error)) || 'The table could not be created.');
+  }));
+
+  /** Is the PokerSim server there (static hosting has no /api)? Checked when the lobby opens. */
+  let serverChecked = false;
+  async function checkServer() {
+    const r = await apiFetch('/api/info', { timeout: 2500 });
+    const up = r.ok && r.body && typeof r.body.version === 'number';
+    serverChecked = true;
+    serverNote.hidden = up;
+    serverNote.textContent = up ? '' : 'Multiplayer needs the PokerSim server. Start it with npm start (this computer) or npm run host (friends on your network).';
+    joinBtn.disabled = !up;
+    if (!up) createBtn.disabled = true;
+    else renderHost();
+  }
+
   const side = el('aside.lb-side', { 'aria-label': 'Table preview and start' }, previewCard, sitBar);
-  const form = el('div.lb-form', {}, secMode, secTable, secStakes, secOpp, secAssist, secMore);
+  const form = el('div.lb-form', {}, secFriends, secMode, secTable, secStakes, secOpp, secAssist, secMore);
   const main = el('div.lb-main', {}, form, side);
   const shell = el('div.lb-shell', {}, header, main, live);
 
@@ -1360,6 +1584,8 @@ export function mountLobby(root, opts = {}) {
     renderSeats();
     renderSummary();
     renderQuick();
+    renderHost();
+    if (serverChecked && serverNote.hidden === false) createBtn.disabled = true;
     backBtn.hidden = !(typeof canResume === 'function' && safeBool(canResume));
   }
 
@@ -1388,6 +1614,7 @@ export function mountLobby(root, opts = {}) {
       }
       root.hidden = false;
       root.scrollTop = 0;
+      checkServer();
     },
     hide() {
       if (picker) picker.close();

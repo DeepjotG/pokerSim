@@ -6,7 +6,7 @@
   "private": true,
   "scripts": {
     "start": "node scripts/serve.js",
-    "host": "HOST=0.0.0.0 node scripts/serve.js",
+    "host": "node scripts/serve.js --lan",
     "test": "node --test tests/*.test.js",
     "test:ui": "node scripts/ui-smoke.js",
     "test:lobby": "node scripts/ui-lobby-check.js",
@@ -15,7 +15,8 @@
     "sim:bots": "node scripts/sim-bots.js",
     "calibrate:bots": "node scripts/calibrate-bots.js",
     "gen:preflop": "node scripts/gen-preflop.js",
-    "gen:hu-equity": "node scripts/gen-hu-equity.js"
+    "gen:hu-equity": "node scripts/gen-hu-equity.js",
+    "test:mp": "node scripts/ui-mp-check.js"
   },
   "license": "MIT"
 }

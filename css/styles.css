@@ -2104,7 +2104,9 @@ body.large-cards .slot .pcard {
   z-index: 10;
   height: var(--dock-h);
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(400px, 600px);
+  /* the practice strip keeps room for its icon buttons: with the overlay open on a 1024-1280px screen it was squeezed
+     to 60px and Hint / Undo / Skip were painted under Fold and Call (UI-2); the action column gives way instead */
+  grid-template-columns: minmax(136px, 1fr) minmax(0, 600px);
   grid-template-rows: minmax(0, 1fr);
   gap: 18px;
   padding: 8px 16px 10px;
@@ -2132,6 +2134,8 @@ body.large-cards .slot .pcard {
   flex-direction: column;
   justify-content: space-between;
   gap: 6px;
+  container-type: inline-size;
+  overflow: hidden; /* nothing in the strip may ever be drawn over (or under) the action buttons */
 }
 .ds-top {
   min-width: 0;
@@ -2203,7 +2207,18 @@ body.large-cards .slot .pcard {
 .ds-practice {
   display: flex;
   gap: 6px;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+/* a narrow strip (overlay open on a laptop screen): icon-only practice buttons, the shortcut stays in the tooltip */
+@container (max-width: 300px) {
+  .ds-practice .pbtn {
+    padding: 0 9px;
+  }
+  .ds-practice .pb-label,
+  .ds-practice .pbtn kbd {
+    display: none;
+  }
 }
 .pbtn {
   display: inline-flex;
@@ -3249,7 +3264,7 @@ body:not(.overlay-open) .overlay {
     display: none;
   }
   .dock {
-    grid-template-columns: minmax(0, 1fr) minmax(360px, 520px);
+    grid-template-columns: minmax(136px, 1fr) minmax(0, 520px);
     gap: 12px;
   }
 }
@@ -3806,4 +3821,310 @@ body.motion-off *::after {
 body.motion-reduced .seat.thinking .s-ring circle,
 body.motion-off .seat.thinking .s-ring circle {
   animation: none !important;
+}
+
+/* ------------------------------------------------------------------ multiplayer */
+
+/* waiting room: a card over the felt until the host starts the game */
+.mp-wait {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  z-index: 8;
+  transform: translate(-50%, -50%);
+  width: min(480px, calc(100% - 32px));
+  max-height: calc(100% - 24px);
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px 18px 16px;
+  border-radius: 16px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: var(--elev-2);
+  color: var(--text);
+}
+.mp-wait[hidden] {
+  display: none;
+}
+.mp-wait-title {
+  margin: 0;
+  font-size: 1.05rem;
+  letter-spacing: 0.02em;
+}
+.mp-wait-stakes,
+.mp-link-note,
+.mp-start-why {
+  margin: 4px 0 0;
+  color: var(--text-2);
+  font-size: 0.86rem;
+}
+.mp-link-note.warn {
+  color: var(--meh);
+}
+.mp-label {
+  color: var(--text-2);
+  font-size: 0.78rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+.mp-code-row,
+.mp-link-row,
+.mp-players-head,
+.mp-wait-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.mp-code {
+  font-family: var(--mono);
+  font-size: 1.5rem;
+  font-weight: 750;
+  letter-spacing: 0.16em;
+  margin-right: auto;
+}
+.mp-invite {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.mp-link {
+  flex: 1 1 200px;
+  min-width: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.86rem;
+}
+.mp-players-head {
+  justify-content: space-between;
+}
+.mp-count {
+  color: var(--text-2);
+  font-size: 0.82rem;
+}
+.mp-seats {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.mp-seat {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: var(--surface-2);
+}
+.mp-seat[data-kind='open'] {
+  background: transparent;
+  border: 1px dashed var(--border);
+  color: var(--text-2);
+}
+.mp-seat-name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mp-tag {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  color: var(--text-2);
+  font-size: 0.74rem;
+}
+.mp-status {
+  color: var(--meh);
+  font-size: 0.8rem;
+}
+.mp-seat[data-kind='open'] .mp-status {
+  color: var(--text-2);
+}
+.mp-kick {
+  margin-left: auto;
+}
+.mp-dot {
+  width: 9px;
+  height: 9px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  border: 2px solid var(--text-2);
+  opacity: 0.5;
+}
+.mp-dot.on {
+  border-color: var(--good);
+  background: var(--good);
+  opacity: 1;
+}
+.mp-dot.off {
+  border-color: var(--text-2);
+  background: transparent;
+  opacity: 1;
+}
+.mp-wait-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.mp-wait-actions {
+  justify-content: flex-end;
+}
+.mp-start.is-disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+/* seats at a shared table */
+.s-badge {
+  position: absolute;
+  right: 0.6em;
+  top: -0.85em;
+  z-index: 2;
+  padding: 0.05em 0.55em;
+  border-radius: 999px;
+  background: var(--surface-3);
+  border: 1px solid var(--border);
+  color: var(--text-2);
+  font-size: 0.68em;
+  font-weight: 650;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.s-badge[hidden] {
+  display: none;
+}
+.seat.offline .s-badge,
+.seat.away .s-badge {
+  color: var(--meh);
+}
+.seat.open-seat .s-plate {
+  background: transparent;
+  border-style: dashed;
+  box-shadow: none;
+}
+.seat.open-seat .s-avatar,
+.seat.open-seat .s-stack,
+.seat.open-seat .s-cards {
+  opacity: 0.35;
+}
+.seat.offline .s-avatar {
+  filter: grayscale(1);
+  opacity: 0.6;
+}
+.seat.human .s-plate {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--plate-border));
+}
+
+/* dock at a shared table */
+.between-row .mp-next {
+  grid-column: span 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin: 0;
+  color: var(--text-2);
+  font-size: 0.92rem;
+}
+body.mp-guest .between-row .mp-next {
+  grid-column: 1 / -1;
+}
+.spect-row .spec-note {
+  display: flex;
+  align-items: center;
+  color: var(--text-2);
+}
+.spect-row:has(#spec-take-seat:not([hidden])) .spec-note {
+  grid-column: span 1;
+}
+body.mp-offline .topbar::after {
+  content: 'Reconnecting…';
+  position: absolute;
+  left: 50%;
+  top: 100%;
+  transform: translate(-50%, 4px);
+  z-index: 40;
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: var(--meh);
+  color: #111;
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+/* the join form and errors (lobby screen, before a shared table opens) */
+.mp-join {
+  max-width: 440px;
+  margin: 10vh auto 0;
+  padding: 22px;
+  border-radius: 16px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: var(--elev-2);
+  color: var(--text);
+}
+.mp-join h1 {
+  margin: 0 0 6px;
+  font-size: 1.3rem;
+}
+.mp-join p {
+  color: var(--text-2);
+}
+.mp-join-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 14px;
+}
+.mp-join-form input {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font: inherit;
+}
+.mp-join-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+}
+.mp-join-error {
+  margin: 0;
+  min-height: 1.2em;
+  color: var(--bad) !important;
+  font-size: 0.86rem;
+}
+.mp-seat-list {
+  list-style: none;
+  padding: 0;
+  margin: 12px 0 0;
+  display: grid;
+  gap: 4px;
+}
+.mp-seat-list .mp-seat {
+  justify-content: space-between;
+}
+.mp-seat-kind {
+  color: var(--text-2);
+  font-size: 0.8rem;
+}
+.mp-join-note {
+  font-size: 0.8rem;
+}
+
+/* before the start the dock has nothing to do */
+body.mp-waiting #dock .dock-main,
+body.mp-waiting #dock .dock-strip {
+  visibility: hidden;
 }

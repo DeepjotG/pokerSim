@@ -106,6 +106,8 @@ export function buildTableState(session, opts = {}) {
       seat.sittingOut = !!m.sittingOut;
       seat.away = !!m.away;
       seat.open = !!m.open;
+      seat.waitingForBB = !!m.waitingForBB;
+      seat.leaving = !!m.leaving;
       if (m.reserved > 0) seat.stack += m.reserved;
     }
     return seat;

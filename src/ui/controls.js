@@ -6,11 +6,14 @@
 // Push/fold drill against a jam-or-fold bot (catalogue params.pushFoldBB >= the effective stack, read through
 // bridge.getBot): only Fold / All-in first in, or Fold / Call facing the jam; one press, no sizing row.
 //
-// API: mountControls(root, { controller, getSettings, setSettings, actions }) -> {
+// Multiplayer (features.mp): no take-backs, skips or Next hand (the server deals), the between-hands bar shows the
+// server's countdown, and watchers get Take a seat / Leave. Without the coach (features.coach false) the Hint, the
+// glance line and Review are not part of the page at all.
+// API: mountControls(root, { controller, getSettings, setSettings, features, actions }) -> {
 //   render(state), heroTurn(view, legal), advice(advice, seat), graded(decision), handEnd(state, record),
 //   setCountdown(ms, note), key(id, e) -> handled?, setReplay(node), applySettings(), disarm() -> was armed? }
 // actions = { hint, undo, skip, nextHand, review, retryHand, newGame, results, togglePause, slower, faster,
-//             toggleShowCards, toast(text, kind) }
+//             toggleShowCards, takeSeat, leave, toast(text, kind) }
 // The dock dispatches document CustomEvent 'sizechange' { to, legal } whenever the selected bet size changes.
 
 import { el, clear } from './dom.js';
@@ -95,10 +98,13 @@ const ICON = {
 };
 
 const GUARD_MS = 300;
+const SWAP_GUARD_MS = 400; // after the hero acts: clicks and keys meant for the act row that land on its replacement
 const PHONE = '(max-width: 640px)';
 
-export function mountControls(root, { controller, getSettings, setSettings, actions = {} } = {}) {
+export function mountControls(root, { controller, getSettings, setSettings, features = {}, actions = {} } = {}) {
   const S = () => getSettings() || {};
+  const shared = !!features.mp; // a multiplayer table: the server deals and nothing can be taken back
+  const coachOn = features.coach !== false; // the training layer (hints, glance line, review) exists here
   const isPhone = () => {
     try {
       return matchMedia(PHONE).matches;
@@ -123,7 +129,7 @@ export function mountControls(root, { controller, getSettings, setSettings, acti
   const dsSub = el('div.ds-sub');
   const glance = el('div.glance-slot');
   const pbtn = (id, icon, label, key, onclick) =>
-    el(`button.pbtn${id ? '#' + id : ''}`, { type: 'button', onclick, title: `${label} (${key})` }, el('span', { html: ICON[icon] }), el('span.pb-label', {}, label), el('kbd.hint', {}, key));
+    el(`button.pbtn${id ? '#' + id : ''}`, { type: 'button', onclick, title: `${label} (${key})`, 'aria-label': label }, el('span', { html: ICON[icon] }), el('span.pb-label', {}, label), el('kbd.hint', {}, key));
   const btnHint = pbtn('btn-hint', 'hint', 'Hint', 'G', () => call('hint'));
   const btnUndo = pbtn('btn-undo', 'undo', 'Undo', 'Z', () => call('undo'));
   const btnSkip = pbtn('btn-skip', 'skip', 'Skip hand', 'S', () => call('skip'));
@@ -178,37 +184,52 @@ export function mountControls(root, { controller, getSettings, setSettings, acti
   const pCheckFold = preBtn('checkFold', 'Check / Fold');
   const pMid = preBtn('check', 'Check');
   const pCallAny = preBtn('callAny', 'Call any');
-  for (const b of [pCheckFold, pMid, pCallAny]) b.addEventListener('click', () => togglePre(b.dataset.pre));
+  for (const b of [pCheckFold, pMid, pCallAny]) b.addEventListener('click', swapGuarded(() => togglePre(b.dataset.pre)));
   const preRow = el('div.dock-row.pre-row', { hidden: true, role: 'group', 'aria-label': 'Pre-select an action' }, pCheckFold, pMid, pCallAny);
 
   // ---- between hands
   const cd = el('span.countdown', { hidden: true, html: '<svg viewBox="0 0 22 22" aria-hidden="true"><circle class="cd-bg" cx="11" cy="11" r="8.5"/><circle class="cd-fg" cx="11" cy="11" r="8.5" pathLength="100"/></svg>' });
-  const dealNext = el('button.wide-btn.primary#deal-next', { type: 'button', onclick: () => call('nextHand') }, cd, el('span', {}, 'Next hand'), el('kbd.hint', {}, 'Space'));
-  const bReview = el('button.wide-btn#review-hand', { type: 'button', onclick: () => call('review') }, el('span', { html: ICON.review }), 'Review');
-  const bRetry = el('button.wide-btn#retry-hand', { type: 'button', onclick: () => call('retryHand') }, el('span', { html: ICON.retry }), 'Retry hand');
+  const dealNext = el('button.wide-btn.primary#deal-next', { type: 'button', onclick: swapGuarded(() => call('nextHand')) }, cd, el('span', {}, 'Next hand'), el('kbd.hint', {}, 'Space'));
+  const bReview = el('button.wide-btn#review-hand', { type: 'button', onclick: swapGuarded(() => call('review')) }, el('span', { html: ICON.review }), 'Review');
+  const bRetry = el('button.wide-btn#retry-hand', { type: 'button', onclick: swapGuarded(() => call('retryHand')) }, el('span', { html: ICON.retry }), 'Retry hand');
   const betweenRow = el('div.dock-row.between-row', { hidden: true }, bRetry, bReview, dealNext);
 
   // ---- folded / waiting for the hand to finish
   const foldedNote = el('div.dock-status.span-2');
-  const bSkipHand = el('button.wide-btn.primary#skip-hand', { type: 'button', onclick: () => call('skip') }, el('span', { html: ICON.skip }), 'Skip hand', el('kbd.hint', {}, 'S'));
+  const bSkipHand = el('button.wide-btn.primary#skip-hand', { type: 'button', onclick: swapGuarded(() => call('skip')) }, el('span', { html: ICON.skip }), 'Skip hand', el('kbd.hint', {}, 'S'));
   const foldedRow = el('div.dock-row.folded-row', { hidden: true }, foldedNote, bSkipHand);
 
   // ---- spectator
-  const spPause = el('button.wide-btn#spec-pause', { type: 'button', onclick: () => call('togglePause') });
-  const spCards = el('button.wide-btn#spec-cards', { type: 'button', onclick: () => call('toggleShowCards') });
-  const spSkip = el('button.wide-btn#spec-skip', { type: 'button', onclick: () => call('skip') }, el('span', { html: ICON.skip }), 'Next hand', el('kbd.hint', {}, 'S'));
+  const spPause = el('button.wide-btn#spec-pause', { type: 'button', onclick: swapGuarded(() => call('togglePause')) });
+  const spCards = el('button.wide-btn#spec-cards', { type: 'button', onclick: swapGuarded(() => call('toggleShowCards')) });
+  const spSkip = el('button.wide-btn#spec-skip', { type: 'button', onclick: swapGuarded(() => call('skip')) }, el('span', { html: ICON.skip }), 'Next hand', el('kbd.hint', {}, 'S'));
   const spectRow = el('div.dock-row.spect-row', { hidden: true }, spPause, spCards, spSkip);
 
   // ---- session over
-  const ovReview = el('button.wide-btn', { type: 'button', onclick: () => call('review') }, el('span', { html: ICON.review }), 'Review');
-  const ovNew = el('button.wide-btn', { type: 'button', onclick: () => call('newGame') }, el('span', { html: ICON.plus }), 'New game');
-  const ovResults = el('button.wide-btn.primary#show-results', { type: 'button', onclick: () => call('results') }, el('span', { html: ICON.trophy }), 'Results');
+  const ovReview = el('button.wide-btn', { type: 'button', onclick: swapGuarded(() => call('review')) }, el('span', { html: ICON.review }), 'Review');
+  const ovNew = el('button.wide-btn', { type: 'button', onclick: swapGuarded(() => call('newGame')) }, el('span', { html: ICON.plus }), 'New game');
+  const ovResults = el('button.wide-btn.primary#show-results', { type: 'button', onclick: swapGuarded(() => call('results')) }, el('span', { html: ICON.trophy }), 'Results');
   const overRow = el('div.dock-row.over-row', { hidden: true }, ovReview, ovNew, ovResults);
 
   const replayRow = el('div.dock-row.replay-row', { hidden: true });
   const main = el('div.dock-main', {}, upper, actRow, preRow, betweenRow, foldedRow, spectRow, overRow, replayRow);
   for (const r of [actRow, preRow, betweenRow, foldedRow, spectRow, overRow, replayRow]) r.style.gridArea = '2 / 1';
   clear(root).append(strip, main);
+
+  // ---- a shared table: what single-player practice has and a multiplayer table does not
+  const mpNext = el('p.mp-next', { role: 'status' }, el('span.mp-next-text'));
+  const spTake = el('button.wide-btn.primary#spec-take-seat', { type: 'button', hidden: true, onclick: swapGuarded(() => call('takeSeat')) }, 'Take a seat');
+  const spLeave = el('button.wide-btn#spec-leave', { type: 'button', onclick: swapGuarded(() => call('leave')) }, 'Leave');
+  const spNote = el('div.dock-status.span-2.spec-note');
+  if (shared) {
+    for (const b of [btnUndo, psUndo, btnSkip, bRetry, bSkipHand, spPause, spCards, spSkip]) b.remove();
+    dealNext.replaceWith(mpNext);
+    mpNext.prepend(cd);
+    foldedNote.classList.add('span-3');
+    spectRow.append(spNote, spTake, spLeave);
+    clear(ovNew).append(el('span', { html: ICON.plus }), 'Leave table');
+  }
+  if (!coachOn) for (const b of [btnHint, psHint, glance, bReview, ovReview]) b.remove();
 
   // ------------------------------------------------------------------ state
   let mode = 'idle';
@@ -224,6 +245,7 @@ export function mountControls(root, { controller, getSettings, setSettings, acti
   let armTimer = null;
   let phoneArmed = false;
   let guardUntil = 0;
+  let swapGuardUntil = 0;
   let preCall = null; // UI-level 'Call X' pre-action { amount }
   let lastAdvice = null;
   let gradeShowUntil = 0;
@@ -257,6 +279,16 @@ export function mountControls(root, { controller, getSettings, setSettings, acti
     return changed;
   }
 
+  // Every dock row sits in the same grid cell, so once the hero acts the act row is replaced in place: the second click
+  // of a double-click (or a quick second tap) would land on the pre-action, Retry, Review or Skip button now under the
+  // pointer. Those buttons ignore a click that is the second of a double-click or comes within SWAP_GUARD_MS (ROB-1/2).
+  function swapGuarded(fn) {
+    return (e) => {
+      if ((e && e.detail > 1) || performance.now() < swapGuardUntil) return;
+      fn(e);
+    };
+  }
+
   function guard() {
     guardUntil = performance.now() + GUARD_MS;
     for (const b of [bFold, bPassive, bRaise]) {
@@ -271,6 +303,7 @@ export function mountControls(root, { controller, getSettings, setSettings, acti
     const prev = mode;
     mode = m;
     root.dataset.mode = m;
+    if (prev === 'act' && m !== 'act') swapGuardUntil = performance.now() + SWAP_GUARD_MS;
     actRow.hidden = !(m === 'act' || m === 'idle');
     preRow.hidden = m !== 'pre';
     betweenRow.hidden = m !== 'between';
@@ -311,7 +344,18 @@ export function mountControls(root, { controller, getSettings, setSettings, acti
     const set = S();
     const hero = st && st.heroSeat >= 0 ? st.seats[st.heroSeat] : null;
     const hh = st && st.heroHand;
-    if (st && st.spectating) {
+    if (st && st.spectating && shared) {
+      tierDot.hidden = true;
+      hlMade.textContent = 'Watching';
+      hlDraws.textContent = st.handNumber ? `hand #${st.handNumber}` : '';
+      dsSub.textContent = 'Hole cards stay hidden unless they are shown down.';
+      psLabel.textContent = 'Watching';
+    } else if (shared && hero && !st.heroInHand && !st.over && !(st.result && (st.result.won[st.heroSeat] || st.result.net[st.heroSeat])) && (hero.sittingOut || hero.waitingForBB || hero.away)) {
+      tierDot.hidden = true;
+      hlMade.textContent = hero.waitingForBB ? 'Waiting for the big blind' : hero.sittingOut ? 'You are sitting out' : 'You are away';
+      hlDraws.textContent = '';
+      psLabel.textContent = hlMade.textContent;
+    } else if (st && st.spectating) {
       tierDot.hidden = true;
       hlMade.textContent = 'Watching the bots';
       hlDraws.textContent = st.handNumber ? `hand #${st.handNumber}` : '';
@@ -707,8 +751,14 @@ export function mountControls(root, { controller, getSettings, setSettings, acti
     return fmtNum(to / bbOf(), 2).replace(/,/g, '');
   }
 
+  /**
+   * The typed size in chips, or null. In chips a '.' or ',' followed by exactly three digits is a thousands separator
+   * ('1,200' and '1.200' are 1200, not 1.2); in big blinds ',' is a decimal comma ('2,5' is 2.5bb) (ROB-5).
+   */
   function parseInput() {
-    const raw = String(sizeInput.value || '').replace(/[^0-9.,]/g, '').replace(',', '.');
+    let raw = String(sizeInput.value || '').replace(/[^0-9.,]/g, '');
+    if (S().units === 'chips') raw = raw.replace(/[.,](?=\d{3}(?!\d))/g, '');
+    raw = raw.replace(',', '.');
     const x = parseFloat(raw);
     if (!Number.isFinite(x)) return null;
     const chips = S().units === 'chips' ? x : x * bbOf();
@@ -786,11 +836,17 @@ export function mountControls(root, { controller, getSettings, setSettings, acti
   });
   minus.addEventListener('click', (e) => stepSize(-1, e));
   plus.addEventListener('click', (e) => stepSize(1, e));
+  let clampedTo = null; // a typed size outside min..max is shown clamped with a hint: the next Enter confirms it
   sizeInput.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
       e.preventDefault();
+      const x = parseInput();
       const to = commitInput();
-      if (to != null) doAct('raise', 'enter');
+      if (to == null || !legal) return;
+      if ((x >= legal.minRaiseTo && x <= legal.maxRaiseTo) || to === clampedTo) {
+        clampedTo = null;
+        doAct('raise', 'enter');
+      } else clampedTo = to;
     } else if (e.key === 'Escape') {
       sizeInput.value = inputText(size);
       sizeInput.blur();
@@ -933,6 +989,13 @@ export function mountControls(root, { controller, getSettings, setSettings, acti
   }
 
   function paintSpectator() {
+    if (shared) {
+      const info = controller && controller.info;
+      const open = !!(info && !info.over && (info.mode === 'cash' || !info.started) && info.seats.some((x) => x.kind === 'open'));
+      spTake.hidden = !open;
+      spNote.textContent = open ? 'A seat is open: take it to play.' : info && info.over ? 'The game is over.' : 'You are watching this table.';
+      return;
+    }
     const paused = !!(state && state.paused);
     clear(spPause).append(el('span', { html: paused ? ICON.play : ICON.pause }), paused ? 'Resume' : 'Pause', el('kbd.hint', {}, 'P'));
     const on = showCardsOn();
@@ -1012,8 +1075,9 @@ export function mountControls(root, { controller, getSettings, setSettings, acti
       render(st);
     },
 
-    /** Auto-deal countdown on the Next hand button (ms), or null to stop. */
+    /** Auto-deal countdown on the Next hand button (ms), or null to stop. At a shared table: the server's next deal. */
     setCountdown(ms, note = '') {
+      if (shared) mpNext.querySelector('.mp-next-text').textContent = note || (ms > 0 ? 'Next hand in a moment.' : '');
       if (ms && ms > 0) {
         cd.hidden = false;
         cd.style.setProperty('--cd', `${ms}ms`);
@@ -1075,6 +1139,8 @@ export function mountControls(root, { controller, getSettings, setSettings, acti
         }
       }
       if (mode === 'pre') {
+        // a second F / C pressed right after acting is not a pre-selection for the next turn
+        if ((id === 'fold' || id === 'passive' || id === 'check') && performance.now() < swapGuardUntil) return true;
         if (id === 'fold') {
           togglePre('checkFold');
           return true;

@@ -122,10 +122,12 @@ export function resolveKey(e, { replay = false } = {}) {
 }
 
 /** The cheat sheet, generated from KEYMAP. */
-export function cheatSheet({ drill = false } = {}) {
+export function cheatSheet({ drill = false, omit = [] } = {}) {
   const groups = new Map();
+  const skip = new Set(omit);
   for (const k of KEYMAP) {
     if (k.drill && !drill) continue;
+    if (skip.has(k.id)) continue;
     if (!groups.has(k.group)) groups.set(k.group, []);
     groups.get(k.group).push(k);
   }

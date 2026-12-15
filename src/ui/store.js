@@ -88,10 +88,11 @@ export function remove(key) {
 
 /** Settings = defaults merged with what was saved (unknown keys dropped, wrong types ignored). */
 export function loadSettings() {
-  const saved = load('settings', {}) || {};
+  const raw = load('settings', null);
+  const saved = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
   const out = { ...DEFAULT_SETTINGS };
   for (const [k, v] of Object.entries(saved)) {
-    if (!(k in DEFAULT_SETTINGS)) continue;
+    if (!Object.prototype.hasOwnProperty.call(DEFAULT_SETTINGS, k)) continue; // own keys only ('__proto__' is not a setting)
     const d = DEFAULT_SETTINGS[k];
     if (d === null || v === null || typeof v === typeof d) out[k] = v;
   }

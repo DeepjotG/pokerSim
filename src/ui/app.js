@@ -22,12 +22,24 @@ import { mountToasts } from './toast.js';
 import { mountDialogs } from './dialogs.js';
 import { gradesShowNow, heldFeedback, lossIsExact, lossOf } from './hud.js';
 import { mountReplay } from './replay.js';
+import { mountWaiting } from './waiting.js';
 import { shownState, isSettled } from './shown.js';
 import { toastSpot } from './toastspot.js';
 import { BOTS, warmUp } from './bridge.js';
 import { randomSeed } from '../core/rng.js';
 import * as fx from './fx.js';
 import * as sound from './sound.js';
+import { remove as removeStored, load as loadStored } from './store.js';
+
+// ------------------------------------------------------------------ multiplayer switch
+
+/** `/?room=CODE` opens a shared table (multiplayer); `/` is single-player practice. Decided once, at load. */
+const ROOM_PARAM = new URLSearchParams(location.search).get('room');
+/** mp: a shared table; host: this client hosts it; coach: the Coach & Stats overlay, hints and grading exist here. */
+let features = { mp: false, host: true, coach: true };
+let mp = null; // { controller, room, conn, you, info } at a shared table
+let mpBooted = false; // the room UI is mounted (a close before that is kept for later)
+let mpEarlyClose = null;
 
 // ------------------------------------------------------------------ settings
 
@@ -45,35 +57,78 @@ const SHEET_QUERY = '(max-width: 640px), (max-width: 1023px) and (orientation: p
 const BASE_TITLE = document.title || 'PokerSim';
 
 function loadExtras() {
-  const saved = load(EXTRA_KEY, {}) || {};
+  // anything but a plain object in storage (a string, a number, true: hand-edited or from another version) is ignored
+  const raw = load(EXTRA_KEY, null);
+  const saved = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
   const out = { ...EXTRA_DEFAULTS };
-  for (const k of Object.keys(EXTRA_DEFAULTS)) if (k in saved && (saved[k] === null || EXTRA_DEFAULTS[k] === null || typeof saved[k] === typeof EXTRA_DEFAULTS[k])) out[k] = saved[k];
+  for (const k of Object.keys(EXTRA_DEFAULTS)) {
+    if (!Object.prototype.hasOwnProperty.call(saved, k)) continue;
+    if (saved[k] === null || EXTRA_DEFAULTS[k] === null || typeof saved[k] === typeof EXTRA_DEFAULTS[k]) out[k] = saved[k];
+  }
   return out;
 }
 
-let settings = { ...loadSettings(), ...loadExtras() };
+// `saved` is what the player chose (persisted); `settings` is what applies now. They only differ at a shared table,
+// where the room's rules and the training lock for players without the coach apply on top, never saved.
+let saved = { ...loadSettings(), ...loadExtras() };
+let settings = saved;
 
 function getSettings() {
   return settings;
 }
 
+/** What a shared table imposes on top of the saved settings (nothing in single-player). */
+function mpLocks() {
+  const info = mp ? mp.controller.info : null;
+  const opt = (info && info.options) || {};
+  const locks = {
+    autoDeal: false,
+    pauseOnMistake: false,
+    fastFold: false,
+    allowUndo: false,
+    showBotCards: false,
+    revealFoldedInReview: false,
+    replayShowAll: false,
+    speed: opt.botSpeed === 'fast' ? 'fast' : 'normal',
+    hideBotTypes: !!(opt.hideBotTypes && !(info && info.over)),
+  };
+  // players without the coach get a plain poker table: no training layer of any kind
+  if (!features.coach) Object.assign(locks, { hud: false, allinEquity: false, showHandStrength: false, overlayOpen: false, coachTiming: 'off', mistakeAlerts: 'off', autoReviewOnMistake: false, grading: false });
+  return locks;
+}
+
+function effectiveSettings() {
+  return features.mp ? { ...saved, ...mpLocks() } : saved;
+}
+
 function persist() {
-  saveSettings(settings);
+  saveSettings(saved);
   const extra = {};
-  for (const k of Object.keys(EXTRA_DEFAULTS)) extra[k] = settings[k];
+  for (const k of Object.keys(EXTRA_DEFAULTS)) extra[k] = saved[k];
   save(EXTRA_KEY, extra);
 }
 
 function setSettings(patch = {}) {
   if (!patch || typeof patch !== 'object') return;
-  const changed = Object.keys(patch).filter((k) => settings[k] !== patch[k]);
-  settings = { ...settings, ...patch };
+  const before = settings;
+  saved = { ...saved, ...patch };
+  settings = effectiveSettings();
   persist();
+  const changed = Object.keys(patch).filter((k) => before[k] !== settings[k]);
+  if (changed.length) applySettings(changed);
+}
+
+/** Re-derive the effective settings (the room's options changed, e.g. bot types revealed at the end). */
+function refreshEffectiveSettings() {
+  const before = settings;
+  settings = effectiveSettings();
+  const changed = Object.keys(settings).filter((k) => before[k] !== settings[k]);
   if (changed.length) applySettings(changed);
 }
 
 function resetSettings() {
-  settings = { ...DEFAULT_SETTINGS, ...EXTRA_DEFAULTS };
+  saved = { ...DEFAULT_SETTINGS, ...EXTRA_DEFAULTS };
+  settings = effectiveSettings();
   persist();
   applySettings(Object.keys(settings));
 }
@@ -124,8 +179,38 @@ const resultChip = $('#result-chip');
 
 // ------------------------------------------------------------------ core objects
 
-const controller = new Controller({ settings: controllerSettings() });
+if (ROOM_PARAM !== null) {
+  // a shared table: connect (the join form and any error show in the lobby screen) before anything mounts
+  appEl.dataset.screen = 'lobby';
+  lobbyRoot.hidden = false;
+  try {
+    const { connectRoom } = await import('./remote.js');
+    mp = await connectRoom(ROOM_PARAM, { root: lobbyRoot, isHidden: () => document.hidden, onClose: (code, text) => (mpBooted ? onRoomClosed(code, text) : (mpEarlyClose = { code, text })) });
+  } catch (err) {
+    console.error('[app] multiplayer unavailable:', err);
+    clear(lobbyRoot).append(el('section.mp-join.mp-fatal', {}, el('h1', {}, 'Multiplayer is not available here.'), el('p', {}, 'Start the game with npm start (or npm run host for friends on your network).'), el('p', {}, el('a.btn.primary', { href: '/' }, 'Back to the lobby'))));
+    await new Promise(() => {}); // stay on the message
+  }
+  features = { mp: true, host: !!mp.you.isHost, coach: !!mp.you.coach };
+  settings = effectiveSettings();
+  document.body.classList.add('mp');
+  document.body.classList.toggle('mp-guest', !features.coach);
+}
+const controller = mp ? mp.controller : new Controller({ settings: controllerSettings() });
 controllerReady = true;
+if (features.mp) pruneForMultiplayer();
+
+/** Top-bar controls a shared table does not have (speed is the room's; training for players without the coach). */
+function pruneForMultiplayer() {
+  btn.speed.remove();
+  if (!features.host) btn.pause.remove();
+  if (!features.coach) {
+    btn.hud.remove();
+    btn.coach.remove();
+    overlayRoot.remove();
+  }
+  resultChip.title = features.coach ? 'Session results (opens the Session tab)' : 'Your result at this table';
+}
 let currentGame = null;
 let uiSkipping = false;
 let autoTimer = null;
@@ -156,6 +241,7 @@ const guard = (fn, label = 'app') => (...args) => {
 const table = mountTable(tableRoot, {
   controller,
   getSettings,
+  features,
   isFastForward: () => controller.fastForwarding || uiSkipping,
 });
 
@@ -205,6 +291,7 @@ const controls = mountControls(dockRoot, {
   controller,
   getSettings,
   setSettings,
+  features,
   actions: {
     hint: () => hint(),
     undo: () => doUndo(),
@@ -216,6 +303,8 @@ const controls = mountControls(dockRoot, {
     results: () => showResults(),
     togglePause: () => togglePause(),
     toggleShowCards: () => toggleShowCards(),
+    takeSeat: () => takeSeat(),
+    leave: () => leaveTable(),
     toast,
   },
 });
@@ -230,13 +319,14 @@ const dialogs = mountDialogs($('#modal-root'), {
   getSettings,
   setSettings,
   controller,
+  features,
   locks: () => locks(),
   actions: {
     rematch: () => rematch(),
-    lobby: () => showLobby(),
+    lobby: () => (features.mp ? leaveTable() : showLobby()),
     review: () => openTab('review'),
     watchToEnd: () => watchToEnd(),
-    replayHand: (n) => replay.open(n),
+    ...(features.mp ? {} : { replayHand: (n) => replay.open(n) }), // no replay at a shared table (it would pause the game)
     resetSettings: () => resetSettings(),
     toast,
   },
@@ -313,6 +403,14 @@ try {
 function locks() {
   const out = {};
   const g = currentGame;
+  if (features.mp) {
+    out.allowUndo = 'Shared table: no take-backs.';
+    if (settings.assistPreset === 'exam' && features.coach) {
+      out.hints = 'Exam mode: no hints (pick another assist preset in the lobby).';
+      out.coachTiming = 'Exam mode: the coach shows after each hand (pick another assist preset in the lobby).';
+    }
+    return out;
+  }
   if (controller.spectating) out.allowUndo = 'No take-backs while watching bots.';
   else if (settings.assistPreset === 'exam') {
     // the Exam promise: no hints, no take-backs, feedback only after each hand
@@ -328,12 +426,12 @@ function locks() {
 function refreshTopbar(state = null) {
   const st = shownState(state || controller.tableState());
   // pause / speed / sound / HUD / coach
-  const paused = !!controller.paused;
+  const paused = features.mp ? !!controller.serverPaused : !!controller.paused;
   btn.pause.setAttribute('aria-pressed', String(paused));
   btn.pause.classList.toggle('on', paused);
   const pl = btn.pause.querySelector('.tb-label');
-  if (pl) pl.textContent = paused ? 'Resume' : 'Pause';
-  btn.pause.title = paused ? 'Resume (P)' : 'Pause (P)';
+  if (pl) pl.textContent = paused ? 'Resume' : features.mp ? 'Pause after hand' : 'Pause';
+  btn.pause.title = paused ? 'Resume (P)' : features.mp ? 'Pause the table after this hand (P)' : 'Pause (P)';
   const speedLabel = { realistic: 'Realistic', normal: 'Normal', fast: 'Fast', instant: 'Instant' }[settings.speed] || 'Normal';
   const sl = btn.speed.querySelector('.tb-label');
   if (sl) sl.textContent = speedLabel;
@@ -359,6 +457,16 @@ function refreshTopbar(state = null) {
 }
 
 function modeText(st) {
+  if (features.mp) {
+    const code = mp.room;
+    if (!st) return `Table ${code}`;
+    if (st.mode === 'tournament' && st.level) {
+      const L = st.level;
+      const alive = st.seats.filter((s) => !s.open && (s.stack > 0 || (s.inHand && !s.folded && !st.result))).length;
+      return `${code} · SNG · Lv ${L.level} ${fmtNum(L.sb, 0)}/${fmtNum(L.bb, 0)}${L.ante ? ` a${fmtNum(L.ante, 0)}` : ''} · ${alive} left`;
+    }
+    return `${code} · Cash ${fmtNum(st.smallBlind, 0)}/${fmtNum(st.bigBlind, 0)}${st.handNumber ? ` · hand ${st.handNumber}` : ''}`;
+  }
   const g = currentGame;
   if (!g || !st) return 'Practice table';
   const label = g.label || 'Practice table';
@@ -402,7 +510,7 @@ btn.speed.addEventListener('click', guard((e) => changeSpeed(e.shiftKey ? -1 : 1
 btn.sound.addEventListener('click', guard(() => toggleSound()));
 btn.hud.addEventListener('click', guard(() => toggleHud()));
 btn.coach.addEventListener('click', guard(() => toggleOverlay()));
-resultChip.addEventListener('click', guard(() => openTab('session')));
+resultChip.addEventListener('click', guard(() => (features.coach ? openTab('session') : null)));
 btn.menu.addEventListener('click', guard((e) => {
   e.stopPropagation();
   if (menu && menu.isOpen()) menu.close();
@@ -410,11 +518,17 @@ btn.menu.addEventListener('click', guard((e) => {
 }));
 
 function togglePause() {
+  if (features.mp) {
+    // only the host pauses a shared table, and the pause starts after the current hand
+    if (features.host) controller.setPaused(!controller.serverPaused, { explicit: true });
+    return;
+  }
   if (!controller.session || replay.isOpen()) return;
   controller.setPaused(!controller.paused);
 }
 
 function changeSpeed(dir) {
+  if (features.mp) return; // the room sets the speed
   const i = Math.max(0, SPEED_ORDER.indexOf(settings.speed));
   const next = SPEED_ORDER[Math.max(0, Math.min(SPEED_ORDER.length - 1, i + dir))];
   if (next === settings.speed) return;
@@ -429,11 +543,13 @@ function toggleSound() {
 }
 
 function toggleHud() {
+  if (!features.coach) return;
   setSettings({ hud: !settings.hud });
   announce(settings.hud ? 'HUD on' : 'HUD off');
 }
 
 function toggleShowCards() {
+  if (features.mp) return;
   const shown = settings.showBotCards !== false;
   setSettings({ showBotCards: shown ? false : null });
 }
@@ -457,7 +573,21 @@ function buildMenu() {
     return b;
   };
   const node = el('div.menu#app-menu', { role: 'menu', hidden: true, 'aria-label': 'Menu' });
-  node.append(
+  if (features.mp) {
+    node.append(
+      item('Copy invite link', null, () => copyInvite(), { id: 'invite' }),
+      item('Sit out', null, () => toggleSitOut(), { id: 'sitout' }),
+      ...(features.host ? [item('Pause after this hand', 'P', () => togglePause(), { id: 'mp-pause' }), item('End the game for everyone…', null, () => endGameFlow(), { id: 'end' })] : []),
+      item('Leave table…', null, () => leaveTable(), { id: 'leave' }),
+      el('hr'),
+      item('Sound', 'M', () => toggleSound(), { phone: true, id: 'sound' }),
+      ...(features.coach ? [item('HUD layer', 'H', () => toggleHud(), { phone: true, id: 'hud' })] : []),
+      el('hr.menu-phone'),
+      item('Settings', null, () => dialogs.openSettings()),
+      item('Keyboard shortcuts', '?', () => dialogs.openShortcuts()),
+      item('About', null, () => dialogs.about()),
+    );
+  } else node.append(
     item('New game…', 'Shift+N', () => newGameFlow()),
     item('Restart this table', null, () => restartSameSeed(), { id: 'restart' }),
     item('Rematch (new cards)', null, () => rematch(), { id: 'rematch' }),
@@ -517,6 +647,15 @@ function buildMenu() {
     const has = !!(currentGame && controller.session);
     for (const b of items) {
       const id = b.dataset.id;
+      if (features.mp) {
+        const me = controller.info && controller.you.seat >= 0 ? controller.info.seats[controller.you.seat] : null;
+        if (id === 'sitout') {
+          b.hidden = !me || controller.info.mode !== 'cash' || !controller.info.started;
+          b.querySelector('.mi-label').textContent = me && me.sittingOut ? 'I’m back' : 'Sit out';
+        }
+        if (id === 'mp-pause') b.querySelector('.mi-label').textContent = controller.serverPaused ? 'Resume' : 'Pause after this hand';
+        if (id === 'end') b.hidden = !(controller.info && controller.info.started && !controller.info.over);
+      }
       if (id === 'restart' || id === 'rematch') b.disabled = !has;
       if (id === 'reveal') b.hidden = !(has && settings.hideBotTypes);
       if (id === 'pause') {
@@ -566,6 +705,7 @@ function afterOverlayChange() {
 }
 
 function hint() {
+  if (!features.coach) return;
   const locked = locks().hints;
   if (locked) {
     toast(locked, 'info');
@@ -690,7 +830,7 @@ function showTable() {
     }
   }
   lobbyRoot.hidden = true;
-  if (pausedForLobby && controller.session) {
+  if (pausedForLobby && controller.session && !features.mp) {
     pausedForLobby = false;
     controller.setPaused(false);
   }
@@ -699,6 +839,7 @@ function showTable() {
 }
 
 function showLobby(prefill) {
+  if (features.mp) return leaveTable();
   replay.close();
   cancelAutoDeal();
   if (controller.session && !controller.session.over && !controller.paused) {
@@ -804,6 +945,7 @@ function safeDeal() {
 }
 
 function dealNext() {
+  if (features.mp) return; // the server deals
   cancelAutoDeal();
   if (!controller.session || controller.session.over) return;
   if (controller.paused) controller.setPaused(false);
@@ -811,6 +953,7 @@ function dealNext() {
 }
 
 function skipHand() {
+  if (features.mp) return;
   const s = controller.session;
   if (!s) return;
   if (s.isHandOver()) return dealNext();
@@ -829,7 +972,7 @@ function skipHand() {
 }
 
 function doUndo() {
-  if (!controller.session) return;
+  if (features.mp || !controller.session) return;
   if (settings.allowUndo === false) {
     toast(locks().allowUndo || 'Take-backs are off (Settings).', 'info');
     return;
@@ -864,15 +1007,17 @@ function showResults() {
   clearTimeout(resultsTimer);
   const s = controller.session;
   if (!s) return;
-  const standings = s.mode === 'tournament' ? s.standings() : [];
+  const standings = s.mode === 'tournament' || features.mp ? s.standings() : [];
   const hp = standings.find((x) => x.seat === s.hero);
   toasts.clear(); // the results sheet repeats the eliminations and levels; stale toasts would cover it
-  dialogs.gameOver({ standings, heroPlace: hp ? hp.place : null }, { label: currentGame ? currentGame.label : '', mystery: mysteryGame });
+  const label = features.mp ? `Table ${mp.room}` : currentGame ? currentGame.label : '';
+  dialogs.gameOver({ standings, heroPlace: hp ? hp.place : null, ended: !!lastGameOverEnded }, { label, mystery: mysteryGame });
 }
 
 // ------------------------------------------------------------------ auto-deal (UI-managed)
 
 function holdReason() {
+  if (features.mp) return 'mp'; // the server deals by itself
   const st = controller.tableState();
   if (!st || controller.phase !== 'handOver' || st.over) return 'idle';
   if (appEl.dataset.screen !== 'table') return 'lobby';
@@ -890,6 +1035,7 @@ function holdReason() {
 }
 
 const HOLD_NOTES = {
+  mp: '',
   off: 'Auto-deal is off (Settings): press Space or Next hand.',
   review: 'Auto-deal waits while the Review tab is open.',
   mistake: 'Paused after a mistake: press Space when you are ready.',
@@ -1005,9 +1151,10 @@ controller.on('action', guard(({ rec, human }) => {
   if (!human) sayAction(controller.tableState(), rec.event);
 }, 'action'));
 
-controller.on('botTurn', guard(({ seat }) => {
+controller.on('botTurn', guard(({ seat, ms: clockMs }) => {
   if (replay.isOpen()) return;
-  const ms = settings.speed === 'realistic' || controller.fastForwarding || uiSkipping ? 0 : SPEEDS[settings.speed] || 0;
+  // a shared table sends the seat's real clock (0: a bot, or no timer)
+  const ms = Number.isFinite(clockMs) ? (controller.fastForwarding ? 0 : clockMs) : settings.speed === 'realistic' || controller.fastForwarding || uiSkipping ? 0 : SPEEDS[settings.speed] || 0;
   table.botTurn(seat, ms);
 }, 'botTurn'));
 
@@ -1070,6 +1217,15 @@ controller.on('handEnd', guard(({ record, state }) => {
     const uniq = [...new Set(winners)];
     if (uniq.length) announce(`${uniq.map((w) => nameOf(state, w)).join(' and ')} ${uniq.length > 1 ? 'split the pot' : uniq[0] === state.heroSeat ? 'win' : 'wins'} ${amtWords(r.won[uniq[0]] || 0, state)}.`);
   }
+  if (features.mp) {
+    const nextIn = controller.nextDealAt ? Math.max(0, controller.nextDealAt - performance.now()) : null;
+    controls.setCountdown(nextIn, controller.serverPaused ? (features.host ? 'Paused: press P to resume.' : 'The host paused the game: the next hand waits.') : controller.info && controller.info.waiting ? 'Waiting for players: the next hand starts when 2 can play.' : nextIn ? `Next hand in ${Math.max(1, Math.round(nextIn / 1000))} s` : 'Next hand in a moment.');
+    if (features.coach) {
+      const bad = controller.decisions.some((d) => d.handNumber === state.handNumber && d.grade && ['mistake', 'blunder'].includes(d.grade.grade));
+      if (bad && settings.autoReviewOnMistake && overlay) openTab('review', { hand: state.handNumber });
+    }
+    return;
+  }
   if (controller.fastForwarding && !controller.session.over) {
     // fast-forward (Skip / fast-fold): straight to the next hand
     setTimeout(guard(() => safeDeal()), 0);
@@ -1080,7 +1236,9 @@ controller.on('handEnd', guard(({ record, state }) => {
   scheduleAutoDeal();
 }, 'handEnd'));
 
-controller.on('gameOver', guard(() => {
+let lastGameOverEnded = false;
+controller.on('gameOver', guard((d) => {
+  lastGameOverEnded = !!(d && d.ended);
   cancelAutoDeal();
   revealBots(); // Mystery: the session is over, so are the secrets
   controls.render(controller.tableState());
@@ -1115,7 +1273,7 @@ controller.on('toast', guard((d) => {
 }, 'toast'));
 
 controller.on('pause', guard(({ paused }) => {
-  table.setPaused(paused && !replay.isOpen() && !pausedForLobby, 'Paused');
+  table.setPaused(paused && !replay.isOpen() && !pausedForLobby, features.mp && !features.host ? 'Paused by the host' : 'Paused', features.mp ? (features.host ? 'Press P to resume the table.' : 'The game resumes when the host is back.') : undefined);
   if (paused) cancelAutoDeal();
   else scheduleAutoDeal();
   controls.render(controller.tableState());
@@ -1150,8 +1308,18 @@ function onKey(e) {
   if (handled) e.preventDefault();
 }
 
+/** Keys a shared table does not have (speed, skip, take-back, new game; training keys without the coach). */
+function mpBlocked(id) {
+  if (!features.mp) return false;
+  if (['slower', 'faster', 'skip', 'undo', 'newGame', 'rpPrev', 'rpNext', 'rpPrevStreet', 'rpNextStreet', 'rpStart', 'rpEnd', 'rpPlay'].includes(id)) return true;
+  if (!features.coach && ['overlay', 'tab', 'hud', 'hint'].includes(id)) return true;
+  if (!features.host && id === 'pause') return true;
+  return false;
+}
+
 function dispatch(r, e) {
   const st = controller.tableState();
+  if (mpBlocked(r.id)) return false;
   switch (r.id) {
     case 'escape':
       if (overlayIsOpen()) {
@@ -1201,6 +1369,12 @@ function dispatch(r, e) {
   if (replay.isOpen()) return false;
   switch (r.id) {
     case 'space':
+      if (features.mp) {
+        // a shared table: Space only finishes the current animation, or shows the results at the end
+        if (table.busy()) table.skip();
+        else if (controller.phase === 'gameOver') showResults();
+        return true;
+      }
       if (controller.paused) {
         controller.setPaused(false);
         return true;
@@ -1267,7 +1441,33 @@ function fallbackOverlay() {
   };
 }
 
+/** Players without the coach: no overlay at all, silently (nothing to toggle, no messages about it). */
+function silentOverlay() {
+  return { open() {}, toggle() {}, isOpen: () => false, setTab() {}, hint: null, refresh() {} };
+}
+
 async function mountModules() {
+  if (features.mp) {
+    overlay = silentOverlay();
+    if (features.coach) {
+      try {
+        const mod = await import('./overlay.js');
+        overlay = mod.mountOverlay({
+          root: overlayRoot,
+          controller,
+          getSettings,
+          setSettings,
+          actions: { retryFrom: () => {}, undo: () => {}, newGame: () => leaveTable() },
+          onUnseenChange: (on) => btn.coach.classList.toggle('has-unseen', !!on),
+        });
+      } catch (err) {
+        console.error('[app] overlay unavailable:', err);
+        overlay = silentOverlay();
+      }
+    }
+    lobby = { show() {}, hide() {}, isOpen: () => false };
+    return;
+  }
   // overlay
   try {
     const mod = await import('./overlay.js');
@@ -1306,6 +1506,14 @@ async function mountModules() {
     lobbyMod = await import('./lobby.js');
     lobby = lobbyMod.mountLobby(lobbyRoot, {
       onStart: (game) => startGame(game),
+      onHost: (game, { room, token }) => {
+        // the lobby's assists set up the host's own coach at the shared table too (the room decides Mystery)
+        const patch = { ...game.settings };
+        delete patch.hideBotTypes;
+        setSettings(patch);
+        save(`mp.${room}`, token);
+        location.assign(`/?room=${room}`);
+      },
       getSettings,
       setSettings,
       canResume: () => !!(controller.session && !controller.session.over),
@@ -1335,22 +1543,263 @@ function fallbackLobby() {
   return { show() {}, hide() {}, isOpen: () => appEl.dataset.screen === 'lobby', quick };
 }
 
+// ------------------------------------------------------------------ multiplayer: the room
+
+let waiting = null;
+let roomClosed = null; // { code, text } once the server closed this table for this client
+let inviteCache = null;
+
+const isLoopback = (h) => h === 'localhost' || h === '::1' || h === '[::1]' || /^127\./.test(h);
+const isPrivate = (h) => /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(h) || /\.local$/i.test(h);
+
+/** The link friends open: on localhost, the server's first network address (npm run host), when there is one. */
+async function inviteUrl() {
+  if (inviteCache) return inviteCache;
+  const tail = `/?room=${mp.room}`;
+  const host = location.hostname;
+  if (!isLoopback(host)) {
+    inviteCache = { url: location.origin + tail, note: isPrivate(host) ? 'Works for friends on your network (same Wi-Fi).' : 'Anyone with this link can join.', local: false };
+    return inviteCache;
+  }
+  let urls = [];
+  try {
+    const r = await fetch('/api/info', { cache: 'no-store' });
+    const j = await r.json();
+    urls = j && Array.isArray(j.urls) ? j.urls.filter((u) => typeof u === 'string' && /^https?:\/\//.test(u)) : [];
+  } catch {
+    urls = [];
+  }
+  inviteCache = urls.length
+    ? { url: urls[0].replace(/\/$/, '') + tail, note: 'Works for friends on your network (same Wi-Fi).', local: false }
+    : { url: location.origin + tail, note: features.host ? 'This link only works on this computer. To invite friends on your network, start the game with npm run host.' : '', local: features.host };
+  return inviteCache;
+}
+
+async function copyText(text) {
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    /* fall back below */
+  }
+  try {
+    const ta = el('textarea', { readonly: true, style: { position: 'fixed', left: '-9999px', top: '0', opacity: '0' } });
+    ta.value = text;
+    document.body.append(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return !!ok;
+  } catch {
+    return false;
+  }
+}
+
+async function copyAndSay(text, what = 'Link') {
+  const ok = await copyText(text);
+  toast(ok ? `${what} copied` : `Copy did not work: select it and copy it (${text}).`, ok ? 'good' : 'warn');
+  announce(ok ? `${what} copied` : 'Copy did not work');
+}
+
+async function copyInvite() {
+  const r = await inviteUrl();
+  return copyAndSay(r.url, 'Invite link');
+}
+
+function myRoomSeat() {
+  const info = controller.info;
+  const i = controller.you.seat;
+  return info && i >= 0 ? info.seats[i] || null : null;
+}
+
+function toggleSitOut() {
+  const me = myRoomSeat();
+  if (!me || roomClosed) return;
+  controller.sitOut(!me.sittingOut);
+  announce(me.sittingOut ? 'You will be dealt in again.' : 'You sit out from the next hand.');
+}
+
+/** Watching: take an open seat (with the name used last time, or one typed now). */
+function takeSeat() {
+  if (roomClosed) return;
+  let name = '';
+  try {
+    const v = loadStored('mpName', '');
+    name = typeof v === 'string' ? v : '';
+  } catch {
+    name = '';
+  }
+  if (!name) name = (window.prompt('Your name at the table (up to 20 characters):', '') || '').trim();
+  if (!name) return;
+  controller.join(name.slice(0, 20));
+}
+
+function goToLobby() {
+  try {
+    if (mp && mp.conn) mp.conn.close();
+  } catch {
+    /* already closed */
+  }
+  location.assign('/');
+}
+
+/** Leave the table (confirm first when it costs something), then back to the lobby. */
+async function leaveTable() {
+  if (roomClosed || !controller.info) return goToLobby();
+  const info = controller.info;
+  const seated = controller.you.seat >= 0;
+  if (!seated || info.over) return goToLobby();
+  if (features.host && !info.started) return endGameFlow();
+  const sng = info.mode === 'tournament' && info.started;
+  const text = features.host
+    ? `The game goes on without you${sng ? ': your hands are folded' : ' (you sit out)'} until you open this table again on this device. To stop it for everyone, use End the game.`
+    : !info.started
+      ? 'Your seat opens for someone else.'
+      : sng
+        ? 'You stay in, but your hands are folded until you come back. Open the same link on this device to return.'
+        : 'Your chips leave with you when this hand ends. You can sit down again later with a new buy-in.';
+  const ok = await dialogs.confirm({ title: features.host ? 'Leave your table?' : sng ? 'Leave the Sit & Go?' : 'Leave the table?', text, ok: 'Leave', cancel: 'Stay' });
+  if (!ok) return;
+  if (info.started || !features.host) controller.leave();
+  if (!features.host && !sng) removeStored(`mp.${mp.room}`); // the seat is given up: the link opens a new one
+  setTimeout(goToLobby, 150); // let the message go out first
+}
+
+/** Host: end the game for everyone (before the start: close the table). */
+async function endGameFlow() {
+  if (!features.host || roomClosed) return;
+  const info = controller.info || {};
+  const started = !!info.started;
+  const ok = await dialogs.confirm({
+    title: started ? 'End the game for everyone?' : 'Close this table?',
+    text: started ? 'The hand in play is cancelled and the final results are shown. The table closes a minute later.' : 'Everyone is sent away and the invite link stops working.',
+    ok: started ? 'End game' : 'Close table',
+    cancel: started ? 'Keep playing' : 'Keep open',
+    danger: true,
+  });
+  if (!ok) return;
+  controller.end();
+  if (!started) setTimeout(goToLobby, 150);
+}
+
+/** Host: Start (a Sit & Go with open seats asks first: they are removed). Returns false when not started. */
+async function startRoomGame(info) {
+  const open = info.seats.filter((s) => s.kind === 'open').length;
+  const filled = info.seats.length - open;
+  if (filled < 2) {
+    toast('At least two players are needed: wait for a friend to join.', 'info');
+    return false;
+  }
+  if (info.mode === 'tournament' && open) {
+    const ok = await dialogs.confirm({
+      title: `Start without ${open === 1 ? 'the open seat' : `${open} open seats`}?`,
+      text: `The open seats are removed and the Sit & Go starts with ${filled} players. Anyone who comes later can only watch.`,
+      ok: 'Start now',
+      cancel: 'Wait',
+    });
+    if (!ok) return false;
+  }
+  if (!controller.sendStart()) {
+    toast('Not connected: try again in a moment.', 'warn');
+    return false;
+  }
+  return true;
+}
+
+async function kickFlow(seat, name) {
+  const ok = await dialogs.confirm({ title: `Remove ${name}?`, text: 'They leave the table, and their link no longer opens this seat.', ok: 'Remove', cancel: 'Keep', danger: true });
+  if (ok) controller.kick(seat);
+}
+
+/** The server closed the table for this client (kicked, closed, opened elsewhere...): say so, keep the last view. */
+function onRoomClosed(code, text) {
+  roomClosed = { code, text };
+  inviteCache = null;
+  try {
+    cancelAutoDeal();
+  } catch {
+    /* not mounted yet */
+  }
+  const over = controller && controller.phase === 'gameOver';
+  if (over && code === 4000) return; // the results are on screen; the table simply closed after the game
+  try {
+    dialogs
+      .confirm({ title: text || 'The table has closed.', text: over ? '' : 'You can start or join another table from the lobby.', ok: 'Back to the lobby', cancel: 'Stay here' })
+      .then((go) => go && goToLobby());
+  } catch {
+    location.assign('/');
+  }
+}
+
+function mountRoomUi() {
+  waiting = mountWaiting(stage, {
+    features,
+    actions: {
+      start: (info) => startRoomGame(info),
+      kick: (seat, name) => kickFlow(seat, name),
+      leave: () => (features.host ? endGameFlow() : leaveTable()),
+      takeSeat: () => takeSeat(),
+      copy: (text, what) => copyAndSay(text, what),
+    },
+  });
+  inviteUrl().then((r) => waiting.setLink(r));
+  const onRoom = guard(({ info }) => {
+    document.body.classList.toggle('mp-waiting', !info.started && !info.over);
+    refreshEffectiveSettings();
+    waiting.render(info, controller.you);
+    table.presence(info.seats);
+    if (info.started && controller.tableState()) controls.render(controller.tableState());
+    refreshTopbar();
+  }, 'room');
+  controller.on('room', onRoom);
+  controller.on('welcome', guard(({ you, seatChanged }) => {
+    // the coach comes with the seat (host, or guests when allowed): a change of role reloads into the right page
+    if (!!you.coach !== features.coach || !!you.isHost !== features.host) {
+      location.reload();
+      return;
+    }
+    if (seatChanged) toast(you.seat >= 0 ? `You sit at seat ${you.seat + 1}${you.name ? ` as ${you.name}` : ''}.` : 'You are watching the table.', 'info');
+    if (controller.info) onRoom({ info: controller.info });
+  }, 'welcome'));
+  let lostAt = 0;
+  controller.on('net', guard(({ status, attempts }) => {
+    if (status === 'reconnecting' && attempts === 1) {
+      lostAt = Date.now();
+      toast('Connection lost: reconnecting…', 'warn');
+    } else if (status === 'connected' && lostAt) {
+      lostAt = 0;
+      toast('Reconnected', 'good');
+    }
+    document.body.classList.toggle('mp-offline', status === 'reconnecting');
+    refreshTopbar();
+  }, 'net'));
+  if (controller.info) onRoom({ info: controller.info });
+}
+
 // ------------------------------------------------------------------ boot
 
 applySettings([]);
 await mountModules();
-showLobby();
+if (features.mp) {
+  showTable();
+  mountRoomUi();
+  mpBooted = true;
+  controller.start(); // play the messages received while the page booted
+  if (mpEarlyClose) onRoomClosed(mpEarlyClose.code, mpEarlyClose.text);
+} else showLobby();
 refreshTopbar();
-(window.requestIdleCallback || ((f) => setTimeout(f, 200)))(() => loadDrill(), { timeout: 2000 });
+if (!features.mp) (window.requestIdleCallback || ((f) => setTimeout(f, 200)))(() => loadDrill(), { timeout: 2000 });
 try {
-  if (typeof warmUp === 'function') (window.requestIdleCallback || ((f) => setTimeout(f, 300)))(() => guard(() => warmUp(), 'warmUp')());
+  if (features.coach && typeof warmUp === 'function') (window.requestIdleCallback || ((f) => setTimeout(f, 300)))(() => guard(() => warmUp(), 'warmUp')());
 } catch {
   /* ignore */
 }
 
 window.pokerApp = {
   controller,
-  startGame: (game) => startGame(game),
+  startGame: (game) => (features.mp ? false : startGame(game)),
   getSettings,
   setSettings,
   get overlay() {
@@ -1365,6 +1814,9 @@ window.pokerApp = {
   replay,
   dialogs,
   quickGame: () => (lobbyMod && typeof lobbyMod.quickGame === 'function' ? lobbyMod.quickGame() : fallbackLobby().quick()),
+  get mp() {
+    return features.mp ? { room: mp.room, features: { ...features }, you: { ...controller.you }, info: controller.info, net: controller.net } : null;
+  },
   buildGame: (setup) => (lobbyMod && typeof lobbyMod.buildGame === 'function' ? lobbyMod.buildGame(setup) : null),
 };
 

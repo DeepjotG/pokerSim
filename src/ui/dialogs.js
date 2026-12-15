@@ -2,11 +2,13 @@
 // a confirm dialog, the game-over / Sit & Go results modal and About. Modals stack; Esc (routed by app.js) and the
 // backdrop close the top-most one; Tab is trapped inside; focus returns to where it was.
 //
-//   mountDialogs(root, { getSettings, setSettings, controller, locks, actions }) -> {
+//   mountDialogs(root, { getSettings, setSettings, controller, features, locks, actions }) -> {
 //     openSettings(), openShortcuts(), confirm({ title, text, ok, cancel, danger, extra }) -> Promise<boolean | extra.value>,
 //     gameOver(detail, { label, mystery }), whoWasWho({ lobby }), about(), closeTop() -> bool, isOpen(), closeAll() }
 //   locks() -> { settingKey: 'why it cannot change now' } (e.g. take-backs in a non-practice Sit & Go)
 //   actions = { rematch, lobby, review, watchToEnd, replayHand(handNumber), resetSettings, toast(text, kind) }
+//   features = { mp, host, coach }: at a shared table the options the table decides are left out, and players
+//   without the coach get no coach settings, no shortcuts for them and plain results (no practice numbers).
 
 import { el } from './dom.js';
 import { fmtNum, fmtSignedAmt, gradeInfo, TIER_LABELS } from './format.js';
@@ -18,8 +20,11 @@ import { icmEquity } from '../strategy/icm.js';
 
 const FOCUSABLE = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
-export function mountDialogs(root, { getSettings, setSettings, controller = null, locks = () => ({}), actions = {} } = {}) {
+export function mountDialogs(root, { getSettings, setSettings, controller = null, features = {}, locks = () => ({}), actions = {} } = {}) {
   const S = () => getSettings() || {};
+  const shared = !!features.mp;
+  const coachOn = features.coach !== false;
+  const only = (cond, node) => (cond ? node : null);
   const stack = [];
   const call = (name, ...args) => {
     try {
@@ -132,7 +137,8 @@ export function mountDialogs(root, { getSettings, setSettings, controller = null
   function openShortcuts() {
     const ref = {};
     const drill = !!(controller && controller.session && controller.session.mode === 'pushfold');
-    const node = el('div.modal.wide.keys-modal', {}, head('Keyboard shortcuts', ref), cheatSheet({ drill }));
+    const omit = shared ? ['skip', 'undo', 'slower', 'newGame', 'rpPrev', 'rpPrevStreet', 'rpStart', 'rpPlay', 'rpExit', ...(features.host ? [] : ['pause']), ...(coachOn ? [] : ['overlay', 'hud', 'hint', 'tab'])] : [];
+    const node = el('div.modal.wide.keys-modal', {}, head('Keyboard shortcuts', ref), cheatSheet({ drill, omit }));
     ref.layer = openLayer(node, { label: 'Keyboard shortcuts' });
   }
 
@@ -144,7 +150,9 @@ export function mountDialogs(root, { getSettings, setSettings, controller = null
       head('About PokerSim', ref),
       el('p', {}, 'A No-Limit Hold’em practice table: play against bots with very different styles, then switch on the Coach & Stats overlay (O) to see the numbers behind each spot and the coach’s view of your decisions.'),
       el('p', {}, 'The coach and most bots use approximations (range estimates, Monte Carlo equity, simplified game trees); only push/fold spots are solved exactly, and they say so. Treat every “est.” as an estimate.'),
-      el('p', {}, 'Everything runs in this browser: no account, no network calls. Settings, custom bots and starred hands are saved locally.'),
+      shared
+        ? el('p', {}, 'At a shared table the host’s computer deals and checks every action; each player only ever receives their own cards. The coach runs in your own browser and nothing about it is sent to anyone.')
+        : el('p', {}, 'Everything runs in this browser: no account, no network calls. Settings, custom bots and starred hands are saved locally.'),
       el('div.modal-actions', {}, el('button.btn', { type: 'button', onclick: () => (ref.layer.close(), openShortcuts()) }, 'Keyboard shortcuts'), el('button.btn.primary', { type: 'button', 'data-autofocus': '', onclick: () => ref.layer.close() }, 'Close')),
     );
     ref.layer = openLayer(node, { label: 'About PokerSim' });
@@ -251,21 +259,22 @@ export function mountDialogs(root, { getSettings, setSettings, controller = null
     body.append(
       group(
         'Gameplay',
-        row('Bot speed', 'Realistic varies the think time (never tied to the cards).', seg('speed', [
+        only(shared, el('p.set-note', {}, 'Speed and dealing are set by the table.')),
+        only(!shared, row('Bot speed', 'Realistic varies the think time (never tied to the cards).', seg('speed', [
           { value: 'realistic', label: 'Realistic' },
           { value: 'normal', label: 'Normal' },
           { value: 'fast', label: 'Fast' },
           { value: 'instant', label: 'Instant' },
-        ], { label: 'Bot speed' }), { stackRow: true }),
-        row('Deal the next hand automatically', null, sw('autoDeal', 'Auto-deal')),
-        row('Auto-deal delay', null, seg('autoDealDelay', [
+        ], { label: 'Bot speed' }), { stackRow: true })),
+        only(!shared, row('Deal the next hand automatically', null, sw('autoDeal', 'Auto-deal'))),
+        only(!shared, row('Auto-deal delay', null, seg('autoDealDelay', [
           { value: 1000, label: '1 s' },
           { value: 1500, label: '1.5 s' },
           { value: 2500, label: '2.5 s' },
           { value: 4000, label: '4 s' },
-        ], { label: 'Auto-deal delay' })),
-        row('Pause after a mistake', 'Hold the next deal after a hand with a mistake or blunder.', sw('pauseOnMistake', 'Pause after a mistake')),
-        row('Fast-fold', 'Folding finishes the hand instantly and deals the next one.', sw('fastFold', 'Fast-fold')),
+        ], { label: 'Auto-deal delay' }))),
+        only(!shared, row('Pause after a mistake', 'Hold the next deal after a hand with a mistake or blunder.', sw('pauseOnMistake', 'Pause after a mistake'))),
+        only(!shared, row('Fast-fold', 'Folding finishes the hand instantly and deals the next one.', sw('fastFold', 'Fast-fold'))),
         row('Confirm bets with Enter', 'R or a click arms the bet; Enter (or a second click) sends it.', sw('confirmBets', 'Confirm bets with Enter')),
         row('Allow folding when checking is free', 'Off: F does nothing when you can check.', sw('allowFreeFold', 'Allow folding when checking is free')),
       ),
@@ -319,13 +328,13 @@ export function mountDialogs(root, { getSettings, setSettings, controller = null
           { value: 'reduced', label: 'Reduced' },
           { value: 'off', label: 'Off' },
         ], { label: 'Animations' }), { stackRow: true }),
-        row('Hand-strength label', '“Top pair, good kicker” under your cards.', sw('showHandStrength', 'Hand-strength label')),
+        only(coachOn, row('Hand-strength label', '“Top pair, good kicker” under your cards.', sw('showHandStrength', 'Hand-strength label'))),
         row('Position chips', 'BTN / SB / BB / UTG… on every seat.', sw('positionChips', 'Position chips')),
         row('Key hints on buttons', null, sw('showKeyHints', 'Key hints on buttons')),
       ),
     );
-    // ---- coach & HUD
-    body.append(
+    // ---- coach & HUD (players without the coach: none of it)
+    if (coachOn) body.append(
       group(
         'Coach & HUD',
         row('Coach timing', 'When the overlay shows the coach’s recommendation.', seg('coachTiming', [
@@ -347,11 +356,11 @@ export function mountDialogs(root, { getSettings, setSettings, controller = null
           { value: 'mistake', label: 'Mistakes' },
           { value: 'inaccuracy', label: 'All' },
         ], { label: 'Mistake alerts' })),
-        row('Take-backs (Z)', 'Undo your last decision; counted separately.', sw('allowUndo', 'Take-backs')),
-        lockNote('allowUndo'),
-        row('New run-out after a take-back', 'The undealt cards are reshuffled, so a retry cannot peek.', sw('retryNewRunout', 'New run-out after a take-back')),
-        row('Show folded hands in Review', 'Off in Exam and Mystery tables.', sw('revealFoldedInReview', 'Show folded hands in Review')),
-        row('Show every card when watching bots', null, sw('showBotCards', 'Show every card when watching bots', { get: (s) => s.showBotCards !== false, put: (on) => ({ showBotCards: on ? null : false }) })),
+        only(!shared, row('Take-backs (Z)', 'Undo your last decision; counted separately.', sw('allowUndo', 'Take-backs'))),
+        only(!shared, lockNote('allowUndo')),
+        only(!shared, row('New run-out after a take-back', 'The undealt cards are reshuffled, so a retry cannot peek.', sw('retryNewRunout', 'New run-out after a take-back'))),
+        only(!shared, row('Show folded hands in Review', 'Off in Exam and Mystery tables.', sw('revealFoldedInReview', 'Show folded hands in Review'))),
+        only(!shared, row('Show every card when watching bots', null, sw('showBotCards', 'Show every card when watching bots', { get: (s) => s.showBotCards !== false, put: (on) => ({ showBotCards: on ? null : false }) }))),
         row('Open Review after a mistake', null, sw('autoReviewOnMistake', 'Open Review after a mistake')),
       ),
     );
@@ -463,9 +472,13 @@ export function mountDialogs(root, { getSettings, setSettings, controller = null
     } else if (tourney) {
       const w = standings.find((x) => x.place === 1);
       title = w ? `${w.name} wins the Sit & Go` : 'Sit & Go over';
+    } else if (shared) {
+      title = 'Game over';
     } else {
       title = hero >= 0 && s.game.players[hero].stack <= 0 ? 'You are out of chips' : 'Session over';
     }
+    if (shared && detail.ended) sub = `${sub ? `${sub} · ` : ''}Ended by the host${tourney ? '. Players still in are placed by chips.' : ''}`;
+    const meRow = standings.find((x) => x.seat === hero);
 
     // stats tiles
     const tiles = [];
@@ -474,6 +487,7 @@ export function mountDialogs(root, { getSettings, setSettings, controller = null
       try {
         const wr = s.tracker.winrate(hero);
         if (tourney) tiles.push(tile('Chip result', fmtSignedAmt(s.game.players[hero].stack - (s.initialStacks ? s.initialStacks[hero] : 0), { bb: s.game.bigBlind, units: 'chips' })));
+        else if (shared && meRow && Number.isFinite(meRow.net)) tiles.push(tile('Result', fmtSignedAmt(meRow.net, { bb: s.game.bigBlind, units: S().units }), meRow.net > 0 ? 'pos' : meRow.net < 0 ? 'neg' : null));
         else {
           tiles.push(tile('Result', `${wr.netBB >= 0 ? '+' : '−'}${fmtNum(Math.abs(wr.netBB), 1)} bb`, wr.netBB >= 0 ? 'pos' : 'neg'));
           if (wr.hands > 0) tiles.push(tile('bb / 100', fmtNum(wr.bb100, 1)));
@@ -509,6 +523,12 @@ export function mountDialogs(root, { getSettings, setSettings, controller = null
         );
       }
       rows.push(el('table.standings', {}, el('thead', {}, el('tr', {}, el('th', {}, 'Place'), el('th', {}, 'Player'), el('th.num', {}, 'Prize'), el('th.num', {}, 'Out on hand'))), tb));
+    } else if (shared && standings.length) {
+      // a shared cash table: everyone's buy-ins and chips, best result first
+      const U = { bb: s.game.bigBlind, units: S().units };
+      const tb = el('tbody');
+      for (const x of standings) tb.append(el(`tr${x.seat === hero ? '.me' : ''}`, {}, el('td', {}, x.name || `Seat ${x.seat + 1}`), el('td.num', {}, fmtNum(x.boughtIn, 0)), el('td.num', {}, fmtNum(x.chips, 0)), el(`td.num${x.net > 0 ? '.pos' : x.net < 0 ? '.neg' : ''}`, {}, fmtSignedAmt(x.net, U))));
+      rows.push(el('table.standings', {}, el('thead', {}, el('tr', {}, el('th', {}, 'Player'), el('th.num', {}, 'Bought in (chips)'), el('th.num', {}, 'Chips'), el('th.num', {}, 'Net'))), tb));
     }
 
     // Mystery: who was who
@@ -520,18 +540,24 @@ export function mountDialogs(root, { getSettings, setSettings, controller = null
     if (keys.length) {
       const ul = el('ul.key-hands');
       for (const k of keys) {
-        const canReplay = s.history.some((r) => r.number === k.hand);
+        const canReplay = !!actions.replayHand && s.history.some((r) => r.number === k.hand);
         ul.append(el('li', {}, el('span', {}, k.text), canReplay ? el('button.chip-btn', { type: 'button', onclick: () => (ref.layer.close(), call('replayHand', k.hand)) }, 'Replay') : null));
       }
       rows.push(el('h3.results-h', {}, 'Key hands'), ul);
     }
 
     const btns = [];
-    const heroOut = tourney && hero >= 0 && heroPlace && heroPlace > 1 && !finished;
-    if (heroOut) btns.push(el('button.btn', { type: 'button', onclick: () => (ref.layer.close(), call('watchToEnd')) }, 'Watch to the end'));
-    btns.push(el('button.btn', { type: 'button', onclick: () => (ref.layer.close(), call('review')) }, 'Review hands'));
-    btns.push(el('button.btn', { type: 'button', onclick: () => (ref.layer.close(), call('lobby')) }, 'Change settings'));
-    btns.push(el('button.btn.primary', { type: 'button', 'data-autofocus': '', onclick: () => (ref.layer.close(), call('rematch')) }, 'Rematch'));
+    if (shared) {
+      if (coachOn) btns.push(el('button.btn', { type: 'button', onclick: () => (ref.layer.close(), call('review')) }, 'Review hands'));
+      btns.push(el('button.btn', { type: 'button', onclick: () => ref.layer.close() }, 'Close'));
+      btns.push(el('button.btn.primary', { type: 'button', 'data-autofocus': '', onclick: () => (ref.layer.close(), call('lobby')) }, 'Back to the lobby'));
+    } else {
+      const heroOut = tourney && hero >= 0 && heroPlace && heroPlace > 1 && !finished;
+      if (heroOut) btns.push(el('button.btn', { type: 'button', onclick: () => (ref.layer.close(), call('watchToEnd')) }, 'Watch to the end'));
+      btns.push(el('button.btn', { type: 'button', onclick: () => (ref.layer.close(), call('review')) }, 'Review hands'));
+      btns.push(el('button.btn', { type: 'button', onclick: () => (ref.layer.close(), call('lobby')) }, 'Change settings'));
+      btns.push(el('button.btn.primary', { type: 'button', 'data-autofocus': '', onclick: () => (ref.layer.close(), call('rematch')) }, 'Rematch'));
+    }
     const node = el('div.modal.wide.results', {}, head(title, ref, sub), ...rows, el('div.modal-actions', {}, ...btns));
     ref.layer = openLayer(node, { label: title });
   }

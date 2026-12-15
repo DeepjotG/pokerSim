@@ -185,8 +185,10 @@ const swallow = (fn) => {
 
 // ------------------------------------------------------------------ mount
 
-export function mountTable(root, { controller, getSettings, isFastForward = () => false } = {}) {
+export function mountTable(root, { controller, getSettings, features = {}, isFastForward = () => false } = {}) {
   const S = () => getSettings() || {};
+  const coachOn = features.coach !== false; // the training layer (equity badges, HUD, hand-strength label) exists
+  const shared = !!features.mp; // a multiplayer table (people, open seats, presence badges)
   root.classList.add('table');
   root.setAttribute('role', 'region');
   root.setAttribute('aria-label', 'Poker table');
@@ -196,6 +198,7 @@ export function mountTable(root, { controller, getSettings, isFastForward = () =
   const info = el('div.t-info', { 'aria-hidden': 'true' });
   const banner = el('div.t-banner', { role: 'status' });
   const pausedEl = el('div.t-paused', { hidden: true }, 'Paused', el('small', {}, 'P or Space to resume'));
+  const pausedSmall = pausedEl.querySelector('small');
   const potsEl = el('div.t-pots');
   const mainPot = el('div.pot.main.empty', { title: '' }, chipStack(1, 1), el('span.pot-text'));
   potsEl.append(mainPot);
@@ -256,6 +259,8 @@ export function mountTable(root, { controller, getSettings, isFastForward = () =
 
   function displayName(st) {
     if (st.isHero) return st.name || 'You';
+    if (st.open) return 'Open seat';
+    if (st.human) return st.name || `Seat ${st.seat + 1}`;
     const set = S();
     if (set.hideBotTypes && st.botId) {
       const def = getBot(st.botId);
@@ -286,9 +291,12 @@ export function mountTable(root, { controller, getSettings, isFastForward = () =
       const hand = el('div.s-hand');
       const tag = el('div.s-tag');
       const hud = el('div.s-hud');
-      const strength = isHero ? el('div.s-strength') : null;
-      const node = el(`div.seat${isHero ? '.hero' : ''}`, { dataset: { seat: String(st.seat) }, role: 'group' }, cardsEl, plate, bubble, eq, hand, tag, hud, strength);
-      if (!isHero) {
+      const strength = isHero && coachOn ? el('div.s-strength') : null;
+      const badge = el('span.s-badge', { hidden: true });
+      plate.append(badge);
+      // without the coach the equity badges, HUD and hand-strength label are never part of the page
+      const node = el(`div.seat${isHero ? '.hero' : ''}`, { dataset: { seat: String(st.seat) }, role: 'group' }, cardsEl, plate, bubble, coachOn ? eq : null, hand, tag, coachOn ? hud : null, strength);
+      if (!isHero && coachOn) {
         node.dataset.clickable = '1';
         plate.addEventListener('click', () => node.dispatchEvent(new CustomEvent('hud-open-player', { bubbles: true, detail: { seat: st.seat } })));
       }
@@ -297,7 +305,7 @@ export function mountTable(root, { controller, getSettings, isFastForward = () =
       const bet = el('div.bet.empty', { dataset: { seat: String(st.seat) } }, betChips, betAmt);
       seatsLayer.append(node);
       betsLayer.append(bet);
-      const v = { seat: st.seat, isHero, node, plate, cardsEl, cards, avatarWrap, ring, nameEl, posEl, stackEl, bubble, eq, hand, tag, hud, strength, bet, betAmt, betChips, slot: 0, last: {}, bubbleTimer: null, tagTimer: null, avatarKey: '' };
+      const v = { seat: st.seat, isHero, node, plate, cardsEl, cards, avatarWrap, ring, nameEl, posEl, stackEl, bubble, eq, hand, tag, hud, strength, badge, bet, betAmt, betChips, slot: 0, last: {}, bubbleTimer: null, tagTimer: null, avatarKey: '' };
       paintAvatar(v, st);
       return v;
     });
@@ -314,9 +322,10 @@ export function mountTable(root, { controller, getSettings, isFastForward = () =
 
   function paintAvatar(v, st) {
     const name = displayName(st);
-    const mystery = !!S().hideBotTypes && !v.isHero;
-    const def = seatDef(st);
-    const key = `${name}|${def ? def.id : st.botId}|${def ? def.tier : st.tier}|${mystery}`;
+    const person = !!(st.human || st.open);
+    const mystery = !!S().hideBotTypes && !v.isHero && !person;
+    const def = person ? null : seatDef(st);
+    const key = `${name}|${def ? def.id : st.botId}|${def ? def.tier : st.tier}|${mystery}|${person}`;
     if (v.avatarKey === key) return;
     v.avatarKey = key;
     const old = v.avatarWrap.querySelector('.avatar');
@@ -324,7 +333,24 @@ export function mountTable(root, { controller, getSettings, isFastForward = () =
     if (old) old.replaceWith(a);
     else v.avatarWrap.prepend(a);
     v.nameEl.textContent = name;
-    v.node.title = v.isHero ? '' : mystery || !def ? name : `${name}: ${def.name}${def.style ? ` (${def.style})` : ''}`;
+    v.node.title = v.isHero ? '' : st.open ? 'Open seat: a friend can join with the invite link' : st.human ? `${name} (player)` : mystery || !def ? name : `${name}: ${def.name}${def.style ? ` (${def.style})` : ''}`;
+    v.node.classList.toggle('human', !!st.human && !v.isHero);
+  }
+
+  /** Multiplayer presence: open seat, offline, away, sitting out, waiting for the big blind. */
+  function paintPresence(v, st) {
+    if (!shared || !st) return;
+    const text = st.open ? 'Open' : st.leaving ? 'Leaving' : st.human && !st.connected ? 'Offline' : st.waitingForBB ? 'Waits for BB' : st.sittingOut ? 'Sitting out' : st.away ? 'Away' : '';
+    const key = `${text}|${!!st.open}|${!!st.human}|${!!st.connected}|${st.name}`;
+    if (v.last.presence === key) return;
+    v.last.presence = key;
+    v.badge.textContent = text;
+    v.badge.hidden = !text;
+    v.node.classList.toggle('open-seat', !!st.open);
+    v.node.classList.toggle('offline', !!(st.human && !st.connected));
+    v.node.classList.toggle('away', !!(st.away || st.sittingOut));
+    v.node.classList.toggle('human', !!st.human && !v.isHero);
+    if (v.avatarKey && st.human !== undefined) paintAvatar(v, st);
   }
 
   function assignSlots() {
@@ -578,6 +604,7 @@ export function mountTable(root, { controller, getSettings, isFastForward = () =
     v.node.classList.toggle('folded', !!(s.inHand && s.folded));
     v.node.classList.toggle('sitout', !s.inHand && !out);
     v.node.classList.toggle('out', out);
+    paintPresence(v, st);
     // cards
     const cardsShown = s.inHand && (!s.folded || v.isHero) ? s.cards : null;
     for (let k = 0; k < 2; k++) setCard(v.cards[k], cardsShown ? cardsShown[k] : null);
@@ -1431,9 +1458,25 @@ export function mountTable(root, { controller, getSettings, isFastForward = () =
       }
     },
 
-    setPaused(on, text = 'Paused') {
+    /** Multiplayer: who is connected, away, sitting out or new at a seat (room info), between state updates. */
+    presence(list) {
+      if (!shared || !Array.isArray(list)) return;
+      for (const v of seats) {
+        const x = list[v.seat];
+        if (!x) continue;
+        const st = { ...((target && target.seats[v.seat]) || { seat: v.seat }) };
+        Object.assign(st, { human: x.kind === 'host' || x.kind === 'human', connected: !!x.connected, sittingOut: !!x.sittingOut, away: !!x.away, open: x.kind === 'open', leaving: !!x.leaving, waitingForBB: !!x.waitingForBB });
+        if (x.kind !== 'bot') st.name = x.name;
+        paintPresence(v, st);
+      }
+    },
+
+    setPaused(on, text = 'Paused', small = 'P or Space to resume') {
       pausedEl.hidden = !on;
-      if (on) pausedEl.firstChild.textContent = text;
+      if (on) {
+        pausedEl.firstChild.textContent = text;
+        if (pausedSmall) pausedSmall.textContent = small;
+      }
     },
 
     heroRect() {

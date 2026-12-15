@@ -470,6 +470,40 @@ try {
     }
     await phone.context().close();
   }
+
+  // ============================================================ junk in storage (ROB-4)
+  // A hand-edited or foreign value under any key (a string, a number, true, an array, broken JSON, a '__proto__' key)
+  // must not stop the app from booting or a hand from being played.
+  console.log('desktop 1280x800, junk in storage');
+  const JUNK = ['"abc"', '5', 'true', '[1,2]', '{"__proto__":{"polluted":1},"speed":7}', 'not json{'];
+  const KEYS = ['settings', 'tableSettings', 'lastSetup', 'mpHost', 'mpName', 'customBots', 'notes', 'playerTags', 'overlaySheet', 'starred'];
+  for (const junk of JUNK) {
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1, colorScheme: 'dark' });
+    await ctx.addInitScript(
+      ({ keys, value }) => {
+        for (const k of keys) localStorage.setItem(`pokersim.v2.${k}`, value);
+      },
+      { keys: KEYS, value: junk },
+    );
+    const page = await ctx.newPage();
+    const errs = [];
+    page.on('pageerror', (e) => errs.push(`page error: ${e.message}`));
+    page.on('console', (m) => m.type() === 'error' && errs.push(`console: ${m.text()}`));
+    await step(page, `boots and plays with ${junk} under every key`, async () => {
+      await page.goto(URL);
+      await page.waitForFunction(() => window.pokerApp && window.pokerApp.lobby, null, { timeout: 15000 });
+      await page.click('#lobby #quick-play');
+      await page.waitForFunction(() => document.getElementById('app').dataset.screen === 'table' && !!document.querySelector('#table .seat.hero'), null, { timeout: 10000 });
+      check(await app.waitHero(page), 'no hero turn');
+      check(await page.evaluate(() => ({}).polluted === undefined), 'Object.prototype was polluted');
+      await page.keyboard.press('o');
+      await page.waitForFunction(() => window.pokerApp.overlay.isOpen(), null, { timeout: 3000 });
+      check(!errs.length, errs.slice(0, 3).join(' | '));
+      return 'ok';
+    });
+    consoleErrors.push(...errs.map((e) => `[junk ${junk}] ${e}`));
+    await ctx.close();
+  }
 } finally {
   await browser.close();
   server.close();

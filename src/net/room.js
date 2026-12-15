@@ -327,6 +327,7 @@ export class Room {
       autoRebuy: !!this.options.autoRebuy,
       timer: this.options.timer,
       names: this.seats.map((st) => (st.kind === 'open' ? OPEN_NAME : st.name)),
+      animScale: (TIMING.ANIM_SCALE[this.options.botSpeed] ?? 1) * this.pace, // the client paces its table animations by this
     };
     if (this.mode === 'tournament') {
       out.schedule = c.schedule.map((l) => [...l]);
@@ -488,7 +489,7 @@ export class Room {
   _sync(c) {
     if (!this.started || !this.session) return;
     const s = this.session;
-    this._send(c, { t: 'game', cfg: this.publicCfg() });
+    this._send(c, { t: 'game', cfg: this.publicCfg(), places: this._places() });
     if (s.hand) this._send(c, { t: 'hand', number: s.hand.number, state: this._stateFor(c), resume: true });
     if (this.turn) this._send(c, this._turnMsg(this.turn));
     if (this.paused) this._send(c, { t: 'pause', paused: true });
@@ -539,7 +540,7 @@ export class Room {
   }
 
   _seatMeta() {
-    return this.seats.map((st) => ({ human: isPerson(st), connected: st.kind === 'bot' || st.connId !== null, sittingOut: !!st.sittingOut, away: !!st.away, open: st.kind === 'open', reserved: st.reserved || 0 }));
+    return this.seats.map((st) => ({ human: isPerson(st), connected: st.kind === 'bot' || st.connId !== null, sittingOut: !!st.sittingOut, away: !!st.away, open: st.kind === 'open', leaving: !!st.vacate, reserved: st.reserved || 0, waitingForBB: !!(st.owesBlind && !st.sittingOut && !st.vacate && (st.reserved > 0 || st.pendingJoin)) }));
   }
 
   _phaseFor(seat) {
@@ -778,7 +779,7 @@ export class Room {
     this.started = true;
     this.lastActivity = this.now();
     if (compacted) for (const cl of this.clients.values()) if (cl.hello && cl.seat >= 0) this._welcome(cl);
-    this._broadcast(() => ({ t: 'game', cfg: this.publicCfg() }));
+    this._broadcast(() => ({ t: 'game', cfg: this.publicCfg(), places: this._places() }));
     this._broadcastInfo();
     this._setTimer(() => this._deal(), TIMING.START_MS * this.pace);
   }
@@ -1343,16 +1344,25 @@ export class Room {
     this.turn = null;
     const record = s.history[s.history.length - 1];
     const cache = new Map();
-    if (record && record.number === num) this._broadcast((c) => ({ t: 'handEnd', record: recordFor(record, c.seat), state: this._stateFor(c, cache) }));
+    if (this.mode === 'cash' && s.over) s.over = false; // cash ends only when the host ends it
+    const showdown = !!(s.hand.result && s.hand.result.showdown);
+    const gap = (TIMING.HAND_END_MS + (showdown ? TIMING.SHOWDOWN_EXTRA_MS : 0)) * this.pace;
+    const nextIn = s.over || this.paused ? null : gap; // ms until the next deal (null: paused or over)
+    const places = this._places();
+    if (record && record.number === num) this._broadcast((c) => ({ t: 'handEnd', record: recordFor(record, c.seat), state: this._stateFor(c, cache), places, nextIn }));
     for (const p of s.places.filter((x) => x.hand === num && x.place > 1)) {
-      const text = `${s.game.players[p.seat].name} finished ${ordinal(p.place)}`;
+      const text = `${s.game.players[p.seat].name} finished ${p.tied ? 'tied for ' : ''}${ordinal(p.place)}`;
       this._broadcast((c) => ({ t: 'toast', kind: c.seat === p.seat ? 'bad' : 'info', text }));
     }
-    if (this.mode === 'cash' && s.over) s.over = false; // cash ends only when the host ends it
     if (s.over) return this._gameOver(false);
     if (this.paused) return;
-    const showdown = !!(s.hand.result && s.hand.result.showdown);
-    this._setTimer(() => this._deal(), (TIMING.HAND_END_MS + (showdown ? TIMING.SHOWDOWN_EXTRA_MS : 0)) * this.pace);
+    this._setTimer(() => this._deal(), gap);
+  }
+
+  /** Finishing places so far (Sit & Go eliminations; empty for cash): public. */
+  _places() {
+    const s = this.session;
+    return s && Array.isArray(s.places) ? s.places.map((p) => ({ ...p })) : [];
   }
 
   _gameOver(ended) {

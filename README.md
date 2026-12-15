@@ -12,7 +12,38 @@ No dependencies, no build step: plain JavaScript (ES modules), HTML and CSS.
 npm start
 ```
 
-Then open http://localhost:8080. Any static server works, but it must serve over HTTP, because browsers block ES modules from `file://`.
+Then open http://localhost:8080. Single-player works from any static server (browsers block ES modules from `file://`);
+multiplayer needs this server (`npm start` or `npm run host`).
+
+## Play with friends
+
+```bash
+npm run host
+```
+
+It prints an address such as `http://192.168.1.20:8080` that friends on your network can open.
+
+1. **Host:** in the lobby, open **Play with friends › Host a table for friends**. Set your name, how many seats friends get
+   (the other seats keep their bots), the action timer (off, 15, 30 or 60 s), bot speed, and whether friends get their own coach.
+   The table itself (cash, Sit & Go or heads-up, stakes, opponents) comes from the normal lobby setup. Press **Create table**.
+2. **Invite:** the waiting room shows a 6-character table code and an invite link (**Copy link**). Friends open the link,
+   or type the code under **Join a friend's table**, pick a name and take a seat. Anyone can also just watch.
+3. **Start:** the host presses **Start game**. In a cash game friends can still join later; they are dealt in when the big blind reaches them.
+
+What each player gets:
+
+| | Host | Friends |
+|---|---|---|
+| Their own hole cards, the public action, cards shown at showdown | yes | yes |
+| Coach & Stats, HUD, hints, grades, hand-strength label, review | yes, private | only if the host turns on "Friends get their own private coach" (each sees only their own) |
+| Pause after the hand, end the game, remove a player | yes | no |
+| Sit out (cash) / step away, leave | yes | yes |
+
+How it stays fair and private:
+- The host's computer runs the table: it shuffles (crypto RNG), deals and checks every action. A browser only sends "fold / call / raise to X".
+- Each player is sent only what their seat may see: other players' cards arrive only when they are shown down. The coach runs inside your own browser on your own view and nothing about it is ever sent.
+- At a shared table there are no take-backs, skips or speed changes. Players who sit out when a blind is due are dealt in again on the big blind, so sitting out can't dodge blinds.
+- A closed tab keeps the seat: its turns are checked or folded after a short grace, and reopening the link in the same browser gets you back in.
 
 ## Game modes
 
@@ -77,11 +108,12 @@ Nothing in the app is called "GTO" or "solved" outside the heads-up jam/fold spo
 ## Proof it works
 
 ```bash
-npm test              # unit tests (about 45 s)
+npm test              # unit tests (about 2 minutes)
 npm run verify        # enumerates all 133,784,560 seven-card hands
 npm run test:ui       # end-to-end browser test of the real app (needs Playwright)
 npm run test:lobby    # lobby checks (needs Playwright)
 npm run test:overlay  # Coach & Stats checks (needs Playwright)
+npm run test:mp       # multiplayer: a host and two friends play real hands in three browsers (needs Playwright)
 npm run sim:bots      # bot stats and win rates, e.g. node scripts/sim-bots.js 3000 gto,station,fish
 ```
 
@@ -97,6 +129,11 @@ npm run sim:bots      # bot stats and win rates, e.g. node scripts/sim-bots.js 3
   | 6-max | +115 ± 49 | +80 ± 45 | +82 ± 61 | +216 ± 84 | +575 ± 147 | +630 ± 139 |
 
 - **Fair play:** bots only see what a real player sees: their own cards, the public action, and cards shown at showdown.
+- **Multiplayer privacy:** every message to every client is checked against the server's cards as it is sent (300+ hands with
+  random, stale, foreign and illegal actions, timeouts and dropped connections, plus 5,000 garbage messages): no other player's
+  hidden cards, no coach material, no tokens but your own. The browser test checks every frame two friends receive the same way.
+- **Multiplayer abuse limits:** tables per address, sockets per address, message rate, frame size and fragment floods, ping floods,
+  unread output, and removed players kept out for 30 minutes.
 
 ## Project layout
 
@@ -108,7 +145,8 @@ src/strategy/      preflop charts, jam/fold and push/fold solvers, range model, 
                    exploit layer, ICM, and the coach (advisor.js)
 src/bots/          catalogue (59 bots, 47 parameters), parametric policy, special bots, bot factory
 src/ui/            controller (game loop), table, action dock, lobby, bot picker and builder, overlay, HUD,
-                   review, replay, push/fold drill
+                   review, replay, push/fold drill; remote.js and waiting.js (the multiplayer client)
+src/net/           multiplayer server: WebSocket (RFC 6455), rooms, protocol and limits
 src/data/          generated tables: heads-up equity matrix, preflop equities, bot calibration
 scripts/           server, generators, bot simulation and calibration, browser checks
 tests/             node:test unit tests
