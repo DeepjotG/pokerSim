@@ -18,13 +18,16 @@ export class Game {
    * @param {object} o
    * @param {Array<{name:string,isHuman?:boolean,profile?:string}>} o.seats
    */
-  constructor({ seats, smallBlind = 1, bigBlind = 2, startingStack = 200, seed, autoRebuy = true }) {
+  constructor({ seats, smallBlind = 1, bigBlind = 2, ante = 0, anteType = 'classic', startingStack = 200, seed, autoRebuy = true }) {
     if (seats.length < 2 || seats.length > 9) throw new Error('Need 2-9 seats');
     this.rng = new RNG(seed);
     this.evRng = new RNG((this.rng.seed ^ 0x9e3779b9) >>> 0);
     this.seed = this.rng.seed;
+    this.id = `g${this.seed.toString(36)}${(Game.counter = (Game.counter || 0) + 1).toString(36)}`; // unique per Game instance
     this.smallBlind = smallBlind;
     this.bigBlind = bigBlind;
+    this.ante = ante;
+    this.anteType = anteType; // 'classic': every player posts `ante`; 'bb': the big blind posts `ante` for the table
     this.startingStack = startingStack;
     this.autoRebuy = autoRebuy;
     this.players = seats.map((s, i) => ({
@@ -33,6 +36,7 @@ export class Game {
       isHuman: !!s.isHuman,
       profile: s.profile || null,
       stack: startingStack,
+      buyIn: null, // per-seat rebuy amount (chips); null = the table's startingStack
       rebuys: 0,
     }));
     this.dealer = this.rng.int(seats.length) - 1;
@@ -45,15 +49,29 @@ export class Game {
     return this.bigBlind;
   }
 
+  /** Change the stakes; takes effect from the next hand (tournament blind levels). */
+  setStakes({ smallBlind = this.smallBlind, bigBlind = this.bigBlind, ante = this.ante, anteType = this.anteType } = {}) {
+    this.smallBlind = smallBlind;
+    this.bigBlind = bigBlind;
+    this.ante = ante;
+    this.anteType = anteType;
+  }
+
+  /** Players who still have chips (or are in the current hand). */
+  get playersWithChips() {
+    return this.players.filter((p) => p.stack > 0 || (this.hand && !this.hand.finished && p.inHand && !p.folded));
+  }
+
   // ---------------------------------------------------------------- hand setup
 
   startHand() {
     const events = [];
     for (const p of this.players) {
       if (p.stack <= 0 && this.autoRebuy) {
-        p.stack = this.startingStack;
+        const amount = p.buyIn > 0 ? p.buyIn : this.startingStack;
+        p.stack = amount;
         p.rebuys++;
-        events.push({ type: 'rebuy', player: p.id, amount: this.startingStack });
+        events.push({ type: 'rebuy', player: p.id, amount });
       }
     }
     const inHand = this.players.filter((p) => p.stack > 0);
@@ -84,6 +102,12 @@ export class Game {
       dealer: this.dealer,
       sb,
       bb,
+      smallBlind: this.smallBlind,
+      bigBlind: this.bigBlind,
+      ante: this.ante,
+      anteType: this.anteType,
+      positions: positionsFor(this.players, this.dealer),
+      startStacks: this.players.map((p) => p.stack),
       board: [],
       street: 'preflop',
       currentBet: 0,
@@ -95,8 +119,12 @@ export class Game {
       allIn: null,
       result: null,
     };
+    const bbAnte = this.anteType === 'bb';
+    if (this.ante > 0 && !bbAnte) for (const p of this.players) if (p.inHand) this._post(p.id, this.ante, 'ante');
     this._post(sb, this.smallBlind, 'sb');
     this._post(bb, this.bigBlind, 'bb');
+    // big-blind ante: the BB pays the whole table's ante, after the blind (the blind has priority when short)
+    if (this.ante > 0 && bbAnte) this._post(bb, this.ante, 'ante');
     this.hand.currentBet = this.bigBlind;
     this._maybeAdvance(bb);
     return this.hand;
@@ -106,7 +134,7 @@ export class Game {
     const p = this.players[i];
     const a = Math.min(amount, p.stack);
     p.stack -= a;
-    p.bet += a;
+    if (kind !== 'ante') p.bet += a; // antes are dead money: they never count toward calling
     p.contributed += a;
     if (p.stack === 0) p.allIn = true;
     this.hand.events.push({ type: 'post', player: i, kind, amount: a });
@@ -158,7 +186,12 @@ export class Game {
     const toCall = Math.max(0, h.currentBet - p.bet);
     const maxRaiseTo = p.bet + p.stack;
     const othersCanAct = this.players.some((q) => q !== p && q.inHand && !q.folded && !q.allIn);
-    const canRaise = p.mayRaise && p.stack > toCall && othersCanAct;
+    // A player who already acted may re-raise only if the betting was re-opened: by a full raise (mayRaise), or by
+    // several short all-ins that together add up to at least a full raise over what this player last put in
+    // (TDA rule: "an all-in wager (or cumulative multiple short all-ins) totaling less than a full raise does not
+    // reopen the betting to a player who has already acted and is not facing at least a full raise").
+    const reopened = p.mayRaise || toCall >= h.lastRaiseSize;
+    const canRaise = reopened && p.stack > toCall && othersCanAct;
     const minRaiseTo = Math.min(h.currentBet + h.lastRaiseSize, maxRaiseTo);
     return {
       player: p.id,
@@ -180,7 +213,9 @@ export class Game {
     const la = this.legalActions();
     return {
       seat: i,
-      hole: p.hole,
+      handId: `${this.id}:${h.number}`, // unique key for per-hand caches (ranges, street tables)
+      handNumber: h.number,
+      hole: [...p.hole],
       board: [...h.board],
       street: h.street,
       pot: this.pot,
@@ -192,7 +227,29 @@ export class Game {
       opponents: this.livePlayers().filter((q) => q.id !== i).length,
       legal: la,
       isDealer: h.dealer === i,
-      events: h.events,
+      position: h.positions[i],
+      positions: { ...h.positions },
+      // per-player-equivalent ante (dead money = ante x players dealt in, whatever the ante type)
+      ante: h.anteType === 'bb' ? h.ante / Math.max(1, this.players.filter((q) => q.inHand).length) : h.ante,
+      anteType: h.anteType || 'classic',
+      anteTotal: h.anteType === 'bb' ? h.ante : h.ante * this.players.filter((q) => q.inHand).length,
+      dealer: h.dealer,
+      sbSeat: h.sb,
+      bbSeat: h.bb,
+      potBeforeStreet: this.potBeforeStreet,
+      lastRaiseSize: h.lastRaiseSize,
+      players: this.players.map((q) => ({
+        id: q.id,
+        name: q.name,
+        stack: q.stack,
+        bet: q.bet,
+        contributed: q.contributed,
+        inHand: q.inHand,
+        folded: q.folded,
+        allIn: q.allIn,
+        position: h.positions[q.id],
+      })),
+      events: h.events.map((e) => ({ ...e, board: e.board ? [...e.board] : undefined })), // a copy: deciders can't mutate history
     };
   }
 
@@ -430,7 +487,80 @@ export class Game {
     return (i - this.hand.dealer + n - 1) % n;
   }
 
+  /** Deep copy of everything that changes during play (for undo / "retry this decision"). */
+  snapshot() {
+    const clone = (x) => (x === null || x === undefined ? x : JSON.parse(JSON.stringify(x)));
+    return {
+      players: clone(this.players),
+      hand: clone(this.hand),
+      deck: { cards: [...this.deck.cards], pos: this.deck.pos },
+      dealer: this.dealer,
+      handNumber: this.handNumber,
+      rng: this.rng.getState(),
+      evRng: this.evRng.getState(),
+      stakes: { smallBlind: this.smallBlind, bigBlind: this.bigBlind, ante: this.ante, anteType: this.anteType },
+    };
+  }
+
+  /**
+   * Shuffle the cards that have not been dealt yet (future board cards) with `rng`. Used when the hero retries a
+   * decision with a "new run-out", so a take-back cannot be used to peek at the next cards.
+   */
+  reshuffleUndealt(rng) {
+    const rest = this.deck.cards.slice(this.deck.pos);
+    rng.shuffle(rest);
+    this.deck.cards = this.deck.cards.slice(0, this.deck.pos).concat(rest);
+  }
+
+  restore(s) {
+    const clone = (x) => (x === null || x === undefined ? x : JSON.parse(JSON.stringify(x)));
+    this.players = clone(s.players);
+    this.hand = clone(s.hand);
+    this.deck.cards = [...s.deck.cards];
+    this.deck.pos = s.deck.pos;
+    this.dealer = s.dealer;
+    this.handNumber = s.handNumber;
+    this.rng.setState(s.rng);
+    this.evRng.setState(s.evRng);
+    this.setStakes(s.stakes);
+  }
+
   totalChips() {
     return this.players.reduce((s, p) => s + p.stack + (this.hand && !this.hand.finished ? p.contributed : 0), 0);
   }
+}
+
+// Position names in preflop action order (first to act ... big blind), by players dealt in.
+export const POSITION_NAMES = {
+  2: ['SB', 'BB'], // heads-up: the button posts the small blind
+  3: ['BTN', 'SB', 'BB'],
+  4: ['CO', 'BTN', 'SB', 'BB'],
+  5: ['HJ', 'CO', 'BTN', 'SB', 'BB'],
+  6: ['UTG', 'HJ', 'CO', 'BTN', 'SB', 'BB'],
+  7: ['UTG', 'LJ', 'HJ', 'CO', 'BTN', 'SB', 'BB'],
+  8: ['UTG', 'UTG+1', 'LJ', 'HJ', 'CO', 'BTN', 'SB', 'BB'],
+  9: ['UTG', 'UTG+1', 'UTG+2', 'LJ', 'HJ', 'CO', 'BTN', 'SB', 'BB'],
+};
+
+/** Map seat id -> position name for the players with chips, given the dealer seat. */
+export function positionsFor(players, dealer) {
+  const n = players.length;
+  const seated = [];
+  for (let k = 1; k <= n; k++) {
+    const i = (dealer + k) % n; // starts left of the dealer
+    if (players[i].inHand) seated.push(i);
+  }
+  // seated = [SB, BB, UTG, ..., BTN] for 3+ players; [BB, BTN/SB] heads-up
+  const m = seated.length;
+  const names = POSITION_NAMES[m] || POSITION_NAMES[9];
+  const out = {};
+  if (m === 2) {
+    out[dealer] = 'SB';
+    out[seated[0] === dealer ? seated[1] : seated[0]] = 'BB';
+    return out;
+  }
+  // action order preflop: seated[2..m-1], then seated[0] (SB), seated[1] (BB)
+  const order = [...seated.slice(2), seated[0], seated[1]];
+  order.forEach((seat, k) => (out[seat] = names[k]));
+  return out;
 }

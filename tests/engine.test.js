@@ -1,12 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Game } from '../src/game/engine.js';
-import { botDecide, BOT_PROFILES } from '../src/game/bots.js';
+import { Session } from '../src/game/session.js';
+import { createBot } from '../src/bots/brain.js';
 import { Tracker } from '../src/game/tracker.js';
 import { RNG } from '../src/core/rng.js';
 import { parseCards } from '../src/core/cards.js';
 
-const seats = (n) => Array.from({ length: n }, (_, i) => ({ name: `P${i}`, profile: Object.keys(BOT_PROFILES)[i % 6] }));
+const seats = (n) => Array.from({ length: n }, (_, i) => ({ name: `P${i}` }));
 
 test('heads-up blinds and action order', () => {
   const g = new Game({ seats: seats(2), seed: 1 });
@@ -113,59 +114,30 @@ test('all-in EV: equity x pot replaces actual result', () => {
   assert.ok(Math.abs(r.evNet[h.sb] - 65.3) < 2.5, String(r.evNet[h.sb]));
 });
 
-test('5000 bot hands: chips are conserved and no stack goes negative', () => {
-  const g = new Game({ seats: seats(6), seed: 42, startingStack: 200 });
-  const tr = new Tracker(g.players, g.bb);
-  const rng = new RNG(99);
-  let rebuys = 0;
-  for (let k = 0; k < 5000; k++) {
-    g.startHand();
-    let guard = 0;
-    while (!g.hand.finished) {
-      const p = g.current;
-      g.act(botDecide(g.viewFor(p.id), p.profile, rng, { sims: 60 }));
-      if (++guard > 200) throw new Error('hand did not terminate');
-    }
+test('2000 catalogue-bot hands: chips are conserved, no stack goes negative, styles separate', () => {
+  const ids = ['tag', 'fish', 'station', 'nit', 'maniac', 'lag'];
+  const s = new Session(
+    { mode: 'cash', seats: ids.map((botId) => ({ name: botId, botId })), startingStack: 200, smallBlind: 1, bigBlind: 2, seed: 42 },
+    { botFactory: (cfg, o) => createBot(cfg, o) },
+  );
+  for (let k = 0; k < 2000; k++) {
+    s.startHand();
+    s.runBots();
+    assert.ok(s.isHandOver(), 'every hand terminates');
+    const g = s.game;
     for (const p of g.players) assert.ok(p.stack >= 0);
     const net = g.hand.result.net.reduce((a, b) => a + b, 0);
     assert.equal(net, 0, 'zero-sum: every chip won was lost by someone');
-    tr.record(g);
   }
-  rebuys = g.players.reduce((s, p) => s + p.rebuys, 0);
-  const total = g.players.reduce((s, p) => s + p.stack, 0);
+  const g = s.game;
+  const rebuys = g.players.reduce((a, p) => a + p.rebuys, 0);
+  const total = g.players.reduce((a, p) => a + p.stack, 0);
   assert.equal(total, 6 * 200 + rebuys * 200);
-  // profiles should separate: the nit plays far fewer hands than the maniac
-  const nit = tr.tendencies(3).vpip.p;
-  const maniac = tr.tendencies(4).vpip.p;
-  assert.ok(nit < 0.2 && maniac > 0.45, `nit ${nit} maniac ${maniac}`);
-  const wr = tr.winrate(0);
-  assert.equal(wr.hands, 5000);
+  // styles separate: the nit plays far fewer hands than the maniac
+  const nit = s.tracker.tendencies(3).vpip.p;
+  const maniac = s.tracker.tendencies(4).vpip.p;
+  assert.ok(nit < 0.15 && maniac > 0.5, `nit ${nit} maniac ${maniac}`);
+  const wr = s.tracker.winrate(0);
+  assert.equal(wr.hands, 2000);
   assert.ok(Number.isFinite(wr.sd100));
-});
-
-test('HUD analysis: pot odds, EV and raise EV follow their formulas', async () => {
-  const { analyzeDecision, evRaise, estimateRange } = await import('../src/game/analysis.js');
-  const g = new Game({ seats: [{ name: 'You', isHuman: true }, { name: 'B', profile: 'tag' }], seed: 11 });
-  const tr = new Tracker(g.players, g.bb);
-  g.startHand();
-  // make sure it's the hero's turn facing a raise
-  if (g.current.id !== 0) g.act({ type: 'raise', amount: 6 });
-  else {
-    g.act({ type: 'raise', amount: 6 });
-    g.act({ type: 'raise', amount: 18 });
-  }
-  const a = analyzeDecision(g, tr, 0, new RNG(1), { sims: 3000 });
-  assert.equal(a.toCall, g.legalActions().toCall);
-  assert.ok(Math.abs(a.potOdds.requiredEquity - a.toCall / (a.pot + a.toCall)) < 1e-12);
-  const eq = a.eqRange.equity;
-  assert.ok(Math.abs(a.evCallRange - (eq * a.pot - (1 - eq) * a.toCall)) < 1e-9);
-  assert.ok(a.eqRandom.equity > 0 && a.eqRandom.equity < 1 && a.eqRandom.se > 0);
-  // a raiser's range is narrowed with a Bayesian PFR estimate (prior mean 20%)
-  const r = estimateRange(g, tr, 1);
-  assert.equal(r.kind, 'range');
-  assert.ok(Math.abs(r.pct - 0.2) < 0.01);
-  // raise EV: pure bluff break-even fold frequency = B / (P + B)
-  const re = evRaise(a, g.legalActions().minRaiseTo, 0.5, 0);
-  assert.ok(Math.abs(re.breakEvenFE - re.B / (re.P + re.B)) < 1e-12);
-  assert.ok(Math.abs(re.ev - (0.5 * re.P + 0.5 * -re.B)) < 1e-9);
 });

@@ -26,23 +26,37 @@ export function randomSeed() {
 export class RNG {
   constructor(seed = randomSeed()) {
     this.seed = seed >>> 0;
-    this._next = mulberry32(this.seed);
+    this.state = this.seed; // mulberry32 state, kept on the object so it can be saved and restored
     this._spare = null;
   }
 
-  /** Uniform float in [0, 1). */
+  /** Uniform float in [0, 1). Same sequence as mulberry32(seed). */
   next() {
-    return this._next();
+    const a = (this.state = (this.state + 0x6d2b79f5) >>> 0);
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  }
+
+  /** Snapshot of the generator, for undo / replay. */
+  getState() {
+    return { state: this.state, spare: this._spare };
+  }
+
+  setState(s) {
+    this.state = s.state >>> 0;
+    this._spare = s.spare ?? null;
   }
 
   /** Uniform integer in [0, n). */
   int(n) {
-    return Math.floor(this._next() * n);
+    return Math.floor(this.next() * n);
   }
 
   /** True with probability p. */
   chance(p) {
-    return this._next() < p;
+    return this.next() < p;
   }
 
   pick(arr) {
@@ -68,8 +82,8 @@ export class RNG {
       return s;
     }
     let u = 0;
-    while (u === 0) u = this._next();
-    const v = this._next();
+    while (u === 0) u = this.next();
+    const v = this.next();
     const r = Math.sqrt(-2 * Math.log(u));
     this._spare = r * Math.sin(2 * Math.PI * v);
     return r * Math.cos(2 * Math.PI * v);

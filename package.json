@@ -1,15 +1,20 @@
 {
   "name": "pokersim",
-  "version": "1.0.0",
-  "description": "A Texas Hold'em simulator for learning statistics: equity, EV, variance, confidence intervals, Bayes and more.",
+  "version": "2.0.0",
+  "description": "A No-Limit Texas Hold'em practice simulator: 59 bot styles from near-optimal to silly, and a toggleable Coach & Stats overlay that explains every decision.",
   "type": "module",
   "private": true,
   "scripts": {
     "start": "node scripts/serve.js",
     "test": "node --test tests/*.test.js",
+    "test:ui": "node scripts/ui-smoke.js",
+    "test:lobby": "node scripts/ui-lobby-check.js",
+    "test:overlay": "node scripts/ui-overlay-check.js",
     "verify": "node scripts/verify-evaluator.js",
+    "sim:bots": "node scripts/sim-bots.js",
+    "calibrate:bots": "node scripts/calibrate-bots.js",
     "gen:preflop": "node scripts/gen-preflop.js",
-    "test:ui": "node scripts/ui-smoke.js"
+    "gen:hu-equity": "node scripts/gen-hu-equity.js"
   },
   "license": "MIT"
 }

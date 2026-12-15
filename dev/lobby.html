@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="dark light" />
+    <title>Lobby harness - PokerSim</title>
+    <script>
+      // ?theme=light|dark
+      (function () {
+        var q = new URLSearchParams(location.search);
+        document.documentElement.dataset.theme = q.get('theme') === 'light' ? 'light' : 'dark';
+      })();
+    </script>
+    <link rel="stylesheet" href="../css/styles.css" />
+    <link rel="stylesheet" href="../css/lobby.css" />
+    <style>
+      /* the harness has no top bar */
+      :root {
+        --tb-h: 0px;
+      }
+      .hx {
+        position: fixed;
+        inset: 0;
+        z-index: 50;
+        display: grid;
+        grid-template-rows: auto minmax(0, 1fr);
+        gap: 12px;
+        padding: 16px;
+        background: var(--page);
+        color: var(--text);
+      }
+      .hx-bar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 12px;
+      }
+      .hx-bar button {
+        min-height: 40px;
+        padding: 0 14px;
+        border-radius: 10px;
+        border: 1px solid var(--border);
+        background: var(--surface-2);
+      }
+      .hx-status {
+        font-weight: 650;
+      }
+      .hx-status[data-valid='true'] {
+        color: var(--good);
+      }
+      .hx-status[data-valid='false'] {
+        color: var(--bad);
+      }
+      #started {
+        margin: 0;
+        overflow: auto;
+        padding: 12px;
+        border-radius: 10px;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        font: 12px/1.45 var(--mono);
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
+    </style>
+  </head>
+  <body>
+    <section id="lobby" class="lobby-view" aria-label="Game setup"></section>
+    <div id="harness" class="hx" hidden>
+      <div class="hx-bar">
+        <button id="back-to-lobby" type="button">Back to lobby</button>
+        <span id="started-status" class="hx-status" role="status"></span>
+      </div>
+      <pre id="started" data-valid=""></pre>
+    </div>
+    <script type="module" src="./lobby-harness.js"></script>
+  </body>
+</html>

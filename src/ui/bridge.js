@@ -1,0 +1,4 @@
+// The ONLY module through which the UI reaches the strategy engine and the bot catalogue.
+export { BOTS, BOT_GROUPS, TABLE_PRESETS, PARAMS, getBot, describeParams } from '../bots/catalog.js';
+export { createBot } from '../bots/brain.js';
+export { advise, gradeDecision, warmUp } from '../strategy/advisor.js';

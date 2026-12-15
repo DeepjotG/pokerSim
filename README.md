@@ -1,11 +1,10 @@
-# PokerSim — learn statistics by playing poker
+# PokerSim: No-Limit Hold'em practice simulator
 
-A No-Limit Texas Hold'em simulator that shows the math behind every decision:
-equity, pot odds, expected value (EV), outs, variance, confidence intervals,
-hypothesis tests, Bayes' theorem and more. Every number has a **"Show the math"**
-panel with the formula and your actual values plugged in.
+Play No-Limit Texas Hold'em against 59 bot styles, from near-optimal to deliberately stupid.
+The table is the main screen. A **Coach & Stats** overlay (press **O**) explains each decision: the coach's mix of actions,
+EV per action, equity against estimated ranges, pot odds, MDF, ranges, opponent stats, hand review and your session results.
 
-No dependencies, no build step. Plain JavaScript (ES modules) + HTML + CSS.
+No dependencies, no build step: plain JavaScript (ES modules), HTML and CSS.
 
 ## Run it
 
@@ -13,63 +12,105 @@ No dependencies, no build step. Plain JavaScript (ES modules) + HTML + CSS.
 npm start
 ```
 
-Then open http://localhost:8080. (Any static server works, e.g. `python3 -m http.server`.
-It must be served over HTTP: browsers block ES modules from `file://`.)
+Then open http://localhost:8080. Any static server works, but it must serve over HTTP, because browsers block ES modules from `file://`.
 
-## What's inside
+## Game modes
 
-| Tab | What you do | Statistics you learn |
-|---|---|---|
-| **Play** | Play 2–6 handed NLHE against bots with distinct styles | Equity (Monte Carlo ± 95% CI), pot odds, EV(call), EV(bet) with fold equity, outs, final-hand distribution, Bayesian range estimates |
-| ↳ This hand | Decision-by-decision review after each hand | Your estimated equity vs equity against the opponents' *actual* cards (information vs. outcome) |
-| ↳ Session stats | Win rate, SD, CI, z-test, all-in EV ("luck") line, result histogram | bb/100, standard error, confidence intervals, p-values, skewness, √n cone |
-| ↳ Player stats | VPIP / PFR / AF / WTSD / W$SD / fold-to-bet for everyone | Proportions with Wilson intervals; why small samples mislead |
-| ↳ Fast-forward | Let a bot play your seat for 100–5,000 hands | Law of large numbers in your own session |
-| **Equity Lab** | Hands, ranges or random hands vs each other, any board | Exact enumeration vs Monte Carlo, convergence chart with CI band, √n law |
-| **Odds & EV** | Pot-odds calculator, bluff calculator, call/fold quiz, outs trainer | EV as a linear function, break-even fold equity, implied odds, rule of 2 and 4 vs exact |
-| **Probability** | Theory vs simulation for 10 events; 7-card frequencies | Combinatorics, complement rule, conditional probability, z-scores, chi-square test |
-| **Ranges & Bayes** | 13×13 range grid, blockers, equity vs range, Bayesian updating | Combos, card removal, prior × likelihood → posterior |
-| **Variance** | Simulate thousands of players with the same skill | Normal approximation, CLT (bootstrap from real hands), downswings, risk of ruin |
-| **Learn** | Guided path + 30 concept explanations | Everything above, with worked poker examples |
+| Mode | What it is |
+|---|---|
+| **Cash** | 2–9 players, 10–500 bb deep. Antes: none, big-blind ante or classic. Stacks: auto-rebuy, top up every hand, or no rebuys. |
+| **Sit & Go** | Hyper, turbo or regular blind levels, payouts, eliminations and ICM. Practice SNGs allow take-backs. |
+| **Heads-up** | One opponent, as cash (5–200 bb) or as a heads-up SNG. |
+| **Push/fold drill** | 3–15 bb jam-or-fold spots. Train the small blind, the big blind or both, graded against the heads-up Nash solution. |
+| **Watch bots** | A bots-only table to study styles, with all cards optionally face-up. |
 
-Bot styles: Tight-Aggressive, Loose-Aggressive, Calling Station, Nit, Maniac, Pot-Odds bot.
-Each bot's log line shows its reasoning (e.g. *"equity ≈ 34% vs 1 random hand, needs 25% to call: call"*).
-Use a **seed** in Table settings to replay identical cards.
+In the lobby, click any seat to pick its bot. There are 14 table presets (Mixed, Fish tank, Tough regs, All optimal, Leak trainers, Silly bots…),
+a difficulty slider, a **Mystery** table (bot types hidden until the end), and a **custom bot builder** with 47 sliders.
+A seed replays identical cards.
 
-## Proof of correctness
+## The bots (59)
+
+| Group | Examples |
+|---|---|
+| **Optimal** (2) | **Solver** (near-optimal: preflop charts, a balanced postflop policy, a river solver); **Nash** (heads-up push/fold) |
+| **Strong** (12) | Shark (exploits your tracked stats), TAG, LAG, 3-bet machine, short-stacker, ICM pro, bubble bully, 5 **leak trainers** (near-optimal with one labelled leak each) |
+| **Dynamic** (8) | Learner (adapts to you), Tilter, Mirror (plays your style back), Shapeshifter, Grudge, Moody, Hero-bully, Table captain |
+| **Medium** (11) | ABC, pot-odds robot, nit-reg, autopilot, fancy-play syndrome, fit-or-fold, set miner, position-blind, honest, overbettor, gambler |
+| **Weak** (21) | Nit, scared money, calling station, fish, whale, maniac, limper, min-raiser, donk-bettor, slow-player, bluff-aholic, hero-caller, draw chaser, sticky, beginner (with tells), Hollywood (reverse tells)… |
+| **Gimmicks** (5) | Random, always call, always raise, always all-in, check-fold |
+
+Every bot card shows its style, a summary, **how to beat it**, and its target VPIP / PFR / AF / WTSD.
+
+## Coach & Stats overlay
+
+| Tab | What it shows |
+|---|---|
+| **Spot** | The coach's mix and best action, EV of each action (with a range), the reasons, and key numbers: equity ± error vs ranges and vs random, pot odds, EV(call), EV(bet), SPR, MDF, outs, implied odds. Each number has a one-line "how it's computed". Balanced or Exploit lens. |
+| **Ranges** | 13×13 grids of each opponent's estimated range and of your own perceived range. Actual hands are ringed after the hand. |
+| **Players** | Each opponent's stats with sample size and 95% intervals, a style read, exploit tips and notes. |
+| **Review** | Street-by-street timeline of each hand: your grades, the coach's mix, EV lost, and hindsight equity vs the real cards. Replay on the table, retry from any decision, copy the hand history, star hands. |
+| **Session** | Net and bb/100 ± CI, all-in-EV ("luck") line, accuracy, EV lost per 100, costliest decisions, a **leak finder** by spot type and position. |
+| **SNG** | Blind levels, payouts and ICM equity (Sit & Go only). |
+
+Practice tools:
+- Each decision is graded Best / Good / Fine / Inaccuracy / Mistake / Blunder, by its frequency in the coach's mix and its EV loss as a share of the pot.
+- Hint (**G**), take-back (**Z**), "retry this decision" (deals a new run-out, so it can't be used to peek), hand replay, and a HUD with seat stats (**H**).
+- Assist presets: **Clean** (table only), **Guided** (coach live), **Learning** (decide first, then see the coach), **Exam** (feedback after the hand only).
+
+Press **?** in the app for every keyboard shortcut.
+
+## How exact are the numbers?
+
+Each source is labelled in the overlay:
+
+| Label | Meaning |
+|---|---|
+| **Nash (exact)** | Heads-up jam-or-fold equilibrium (CFR+, chip EV; exploitability about 1.5e-5 bb per hand at 10 bb). Exact *within* jam-or-fold. |
+| **River solver** | CFR+ on an abstracted river tree (33% / 75% / all-in, one raise), used only when it converges to < 1% of the pot. |
+| **Chart** | Preflop charts with rule-based depth, ante and size adjustments. An approximation, not a solve. |
+| **Jam/fold approx.** | Multiway short-stack jam/fold with independent callers (no overcalls). |
+| **Heuristic** | Postflop policy anchored to MDF and range/nut advantage. EVs are one-step estimates (equity × realization + fold equity). |
+| **Exploit** | Balanced play shifted toward a best response to opponents' tracked stats, shrunk toward population averages for small samples. |
+
+Nothing in the app is called "GTO" or "solved" outside the heads-up jam/fold spot. Tournament advice is chip EV, with an ICM warning when payouts matter.
+
+## Proof it works
 
 ```bash
-npm test          # 27 unit tests (~20 s)
-npm run verify    # enumerates all 133,784,560 seven-card hands (~20 s)
-npm run test:ui   # headless-browser smoke test of every tab (needs Playwright)
+npm test              # unit tests (about 45 s)
+npm run verify        # enumerates all 133,784,560 seven-card hands
+npm run test:ui       # end-to-end browser test of the real app (needs Playwright)
+npm run test:lobby    # lobby checks (needs Playwright)
+npm run test:overlay  # Coach & Stats checks (needs Playwright)
+npm run sim:bots      # bot stats and win rates, e.g. node scripts/sim-bots.js 3000 gto,station,fish
 ```
 
-What the tests check:
+- **Hand evaluator:** all 2,598,960 five-card and 133,784,560 seven-card hands match the textbook category counts.
+- **Rules:** blinds and action order at 2–9 players, min-raises, short all-ins that don't re-open betting (and several that together do), side pots, both ante types, uncalled bets, hands that end during the blinds, tournament places and payouts, undo and retry.
+- **Push/fold:** the heads-up solver gives SB jams 58.3% and BB calls 37.4% at 10 bb. Multiway 6-max 10 bb jam ranges are within 0.3 points of reference values.
+- **Bots:** each bot's measured VPIP / PFR / AF / WTSD lands in its catalogue range. All 59 bots played 7,465 hands across cash, heads-up, short-stack, ante, 250 bb and SNG formats with 0 errors and 0 illegal actions.
+- **Optimal bot vs weak bots** (5,000 hands each, bb/100 ± 95% CI):
 
-- **Hand evaluator**: all 2,598,960 five-card hands and all 133,784,560 seven-card hands
-  match the textbook category counts exactly.
-- **Equity**: exact enumeration reproduces published results — A♠A♥ vs K♠K♥ wins 82.36%,
-  vs K♦K♣ 81.06% (all 1,712,304 boards). Monte Carlo lands within its confidence interval of the exact answer.
-- **Fair dealing**: chi-square p-values across 30 seeds are uniformly distributed (unbiased shuffle + RNG).
-- **Game engine**: blinds and action order (heads-up and multiway), min-raise rules, short all-ins
-  that don't reopen betting, uncalled-bet refunds, side pots, and 5,000 bot hands with exact chip conservation.
-- **Statistics**: normal CDF/inverse, Wilson interval, chi-square p-values, Beta distribution vs reference values.
+  | Format | vs station | vs fish | vs maniac | vs whale | vs random | vs always-call |
+  |---|---|---|---|---|---|---|
+  | Heads-up | +68 ± 43 | +44 ± 42 | +410 ± 100 | +221 ± 68 | +320 ± 65 | +353 ± 71 |
+  | 6-max | +115 ± 49 | +80 ± 45 | +82 ± 61 | +216 ± 84 | +575 ± 147 | +630 ± 139 |
+
+- **Fair play:** bots only see what a real player sees: their own cards, the public action, and cards shown at showdown.
 
 ## Project layout
 
 ```
-index.html, css/styles.css
-src/core/      cards, rng (seedable), evaluator, equity (exact + Monte Carlo), odds, ranges, stats
-src/game/      engine (NLHE rules, side pots, all-in EV), bots, tracker (HUD stats), analysis (decision math)
-src/ui/        one module per tab + charts (dependency-free SVG) + glossary
-src/data/      preflop equity table (generated by scripts/gen-preflop.js)
-scripts/       serve.js, verify-evaluator.js, gen-preflop.js, ui-smoke.js
-tests/         node:test unit tests
+index.html, css/   app shell; table, lobby and overlay styles
+src/core/          cards, seedable RNG, hand evaluator, equity (exact and Monte Carlo), odds, ranges, stats
+src/game/          engine (NLHE rules, side pots, antes), session (cash / SNG / drill), tracker (HUD stats), hand history
+src/strategy/      preflop charts, jam/fold and push/fold solvers, range model, postflop policy, river solver,
+                   exploit layer, ICM, and the coach (advisor.js)
+src/bots/          catalogue (59 bots, 47 parameters), parametric policy, special bots, bot factory
+src/ui/            controller (game loop), table, action dock, lobby, bot picker and builder, overlay, HUD,
+                   review, replay, push/fold drill
+src/data/          generated tables: heads-up equity matrix, preflop equities, bot calibration
+scripts/           server, generators, bot simulation and calibration, browser checks
+tests/             node:test unit tests
+dev/               stand-alone harnesses for the lobby and the overlay
 ```
-
-## Simplifications (stated so you can reason about them)
-
-- "Immediate EV" of a call assumes no further betting; implied odds are shown separately.
-- Raise EV assumes at most one caller and uses equity vs estimated ranges when called.
-- Opponent ranges in the HUD are "top X%" of hands, X = Bayesian estimate of their VPIP/PFR.
-- Bots are heuristic (equity vs random hands + style parameters), not game-theory optimal.

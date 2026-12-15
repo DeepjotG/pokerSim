@@ -1,0 +1,719 @@
+// Custom bot builder: a modal that edits the shared bot PARAMS (sliders grouped Preflop / Postflop / Calling /
+// Sizing / Brain) starting from any catalogue bot, with a live fingerprint estimate and an automatic style label.
+// Saved bots live in the store key 'customBots' and are seated as { name, botId: base, bot: { base, params, name } }.
+//
+// Also exports the pure helpers shared by the lobby and the bot picker (no DOM access at import time, so they run
+// in Node tests): estimateFingerprint, styleLabel, nearestBot, effectiveParams, loadCustomBots, saveCustomBots,
+// customSeatCfg, botTraits; and two small widgets used by both (fingerprintEl, pipsEl).
+
+import { BOTS, PARAMS, getBot } from './bridge.js';
+import { load, save } from './store.js';
+import { el, clear } from './dom.js';
+import { avatarEl } from './avatar.js';
+import { TIER_LABELS, fmtNum } from './format.js';
+
+export const CUSTOM_PREFIX = 'custom:';
+const MAX_CUSTOM = 60;
+const GROUP_ORDER = ['Preflop', 'Postflop', 'Calling', 'Sizing', 'Brain'];
+
+// ABC defaults of the bots design, used by the estimator for any parameter the catalogue's PARAMS does not list.
+const FALLBACK = {
+  vpip: 0.21, pfr: 0.15, limp: 0.05, jam: 0, aggr: 0.75, cbet: 0.55, barrel: 0.25, bluff: 0.06, semiBluff: 0.4,
+  donk: 0.05, slowplay: 0.1, checkRaise: 0.05, callMargin: 0.03, sticky: 0.1, drawChase: 0.2, heroCall: 0.05,
+  raiseFear: 0.3, overbet: 0.02, blunder: 0, minRaise: 0, tilt: 0, adapt: 0, sizeTell: 0.2, threeBet: 0.04,
+  posAware: 0.8,
+};
+
+// ------------------------------------------------------------------ params
+
+const numeric = (p) => p && !p.options && Number.isFinite(p.min) && Number.isFinite(p.max) && p.max > p.min;
+const editable = (p) => p && typeof p.key === 'string' && (numeric(p) || (Array.isArray(p.options) && p.options.length));
+
+/** PARAMS that the builder can edit (numeric sliders or option lists), in catalogue order. */
+export function editableParams() {
+  return (Array.isArray(PARAMS) ? PARAMS : []).filter(editable);
+}
+
+function optionValue(o) {
+  return o && typeof o === 'object' ? o.value : o;
+}
+
+function clampParam(p, v) {
+  if (p.options) {
+    const vals = p.options.map(optionValue);
+    return vals.includes(v) ? v : vals.includes(p.default) ? p.default : vals[0];
+  }
+  let x = Number(v);
+  if (!Number.isFinite(x)) x = Number.isFinite(p.default) ? p.default : p.min;
+  x = Math.min(p.max, Math.max(p.min, x));
+  const step = p.step > 0 ? p.step : 0.01;
+  const snapped = p.min + Math.round((x - p.min) / step) * step;
+  return Math.min(p.max, Math.max(p.min, +snapped.toFixed(6)));
+}
+
+/** All editable params of a catalogue bot: PARAMS defaults overridden by the bot's own params. */
+export function effectiveParams(def) {
+  const out = {};
+  const own = (def && def.params) || {};
+  for (const p of editableParams()) out[p.key] = clampParam(p, own[p.key] ?? p.default);
+  return out;
+}
+
+const pv = (params, key) => {
+  const v = params[key];
+  if (typeof v === 'number' && Number.isFinite(v)) return v;
+  const p = (Array.isArray(PARAMS) ? PARAMS : []).find((x) => x.key === key);
+  if (p && typeof p.default === 'number') return p.default;
+  return FALLBACK[key] ?? 0;
+};
+
+// ------------------------------------------------------------------ fingerprint estimate
+
+// Linear models fitted (sign-constrained least squares, a few weights pinned so every slider moves the estimate in
+// the intuitive direction) to the target fingerprints of the 32 parametric bots of the catalogue design. Check:
+// AF lands within ±10% of the target range for 31/32 of them, WTSD within ±2 points for 28/32. VPIP and PFR are the
+// sliders' own targets (the catalogue calibrates the bots to hit them). It is a rough estimate, not a simulation.
+const AF_MODEL = {
+  b: -0.569, aggr: 0.756, bluff: 0.371, semiBluff: 0.419, cbet: 0.201, barrel: 0.249, callLoose: -1.0, sticky: -0.3,
+  drawChase: -0.016, heroCall: -0.105, pfrShare: 0.725, slowplay: -0.085, overbetXR: 0.318,
+};
+const WTSD_MODEL = {
+  b: 32.49, callLoose: 25, callTight: -25, sticky: 10, drawChase: 6, heroCall: 10, raiseFear: -8.63, vpip: 0.59,
+  jam: 23.02, aggr: -0.07, bluff: -2.22,
+};
+const RANDOM_BOT = { vpip: 67, pfr: 37, af: 2.5, wtsd: 36 }; // what the 'blunder' dial blends toward
+
+/**
+ * Estimated fingerprint of a parameter set: { vpip, pfr, af, wtsd } (percent / ratio) plus ranges
+ * { vpip: [lo, hi], ... } that carry the estimator's typical error.
+ */
+export function estimateFingerprint(params = {}) {
+  const v = (k) => pv(params, k);
+  const vpip0 = Math.min(0.99, Math.max(0, v('vpip')));
+  const pfr0 = Math.min(vpip0, Math.max(0, v('pfr')));
+  const callLoose = Math.max(0, -v('callMargin'));
+  const callTight = Math.max(0, v('callMargin'));
+  const logAf =
+    AF_MODEL.b +
+    AF_MODEL.aggr * v('aggr') +
+    AF_MODEL.bluff * v('bluff') +
+    AF_MODEL.semiBluff * v('semiBluff') +
+    AF_MODEL.cbet * v('cbet') +
+    AF_MODEL.barrel * v('barrel') +
+    AF_MODEL.callLoose * callLoose +
+    AF_MODEL.sticky * v('sticky') +
+    AF_MODEL.drawChase * v('drawChase') +
+    AF_MODEL.heroCall * v('heroCall') +
+    AF_MODEL.pfrShare * (pfr0 / Math.max(vpip0, 0.01)) +
+    AF_MODEL.slowplay * v('slowplay') +
+    AF_MODEL.overbetXR * (v('overbet') + v('checkRaise') + v('donk'));
+  const wtsd0 =
+    WTSD_MODEL.b +
+    WTSD_MODEL.callLoose * callLoose +
+    WTSD_MODEL.callTight * callTight +
+    WTSD_MODEL.sticky * v('sticky') +
+    WTSD_MODEL.drawChase * v('drawChase') +
+    WTSD_MODEL.heroCall * v('heroCall') +
+    WTSD_MODEL.raiseFear * v('raiseFear') +
+    WTSD_MODEL.vpip * vpip0 +
+    WTSD_MODEL.jam * v('jam') +
+    WTSD_MODEL.aggr * v('aggr') +
+    WTSD_MODEL.bluff * v('bluff');
+  const b = Math.min(1, Math.max(0, v('blunder')));
+  const mix = (x, r) => x * (1 - b) + r * b;
+  const vpip = mix(vpip0 * 100, RANDOM_BOT.vpip);
+  const pfr = Math.min(vpip, mix(pfr0 * 100, RANDOM_BOT.pfr));
+  const af = mix(Math.min(12, Math.max(0.05, Math.exp(logAf))), RANDOM_BOT.af);
+  const wtsd = Math.min(95, Math.max(8, mix(wtsd0, RANDOM_BOT.wtsd)));
+  const clampPct = (x) => Math.min(100, Math.max(0, x));
+  return {
+    vpip,
+    pfr,
+    af,
+    wtsd,
+    ranges: {
+      vpip: [clampPct(vpip - 3), clampPct(vpip + 3)],
+      pfr: [clampPct(pfr - 3), clampPct(pfr + 3)],
+      af: [af * 0.8, af * 1.25],
+      wtsd: [clampPct(wtsd - 5), clampPct(wtsd + 5)],
+    },
+  };
+}
+
+const mid = (r) => (Array.isArray(r) && r.length === 2 && Number.isFinite(r[0]) && Number.isFinite(r[1]) ? (r[0] + r[1]) / 2 : null);
+
+/** Plain-language style of a fingerprint (+ notable habits from the params): { label, tags: [...] }. */
+export function styleLabel(fp, params = null) {
+  const vpip = fp.vpip ?? 0;
+  const pfr = fp.pfr ?? 0;
+  const af = fp.af ?? 0;
+  const wtsd = fp.wtsd ?? 30;
+  const ratio = vpip > 0 ? pfr / vpip : 0;
+  let label;
+  if (vpip >= 50 && af >= 3.5) label = 'Maniac';
+  else if (vpip >= 55 && af < 1.6) label = 'Whale';
+  else if (vpip >= 40 && af < 1.2 && wtsd >= 45) label = 'Calling station';
+  else if (vpip >= 28) label = af >= 2.5 || ratio >= 0.7 ? 'Loose-aggressive (LAG)' : af < 1.6 ? 'Loose-passive (fish)' : 'Loose and sticky';
+  else if (vpip < 13) label = af >= 1.4 ? 'Rock / nit' : 'Weak-tight rock';
+  else if (vpip < 20) label = af >= 2 ? 'Tight-aggressive nit-reg' : af < 1.5 ? 'Weak-tight' : 'Tight';
+  else label = af >= 2.3 && ratio >= 0.6 ? 'Tight-aggressive (TAG)' : af < 1.5 ? 'Passive regular' : 'ABC regular';
+  const tags = [];
+  if (wtsd >= 42) tags.push('calls down a lot');
+  else if (wtsd <= 24) tags.push('gives up easily');
+  if (params) {
+    const v = (k) => pv(params, k);
+    if (v('blunder') >= 0.15) tags.push('random blunders');
+    if (v('bluff') >= 0.3) tags.push('bluffs a lot');
+    else if (v('bluff') <= 0.01 && v('semiBluff') <= 0.15) tags.push('never bluffs');
+    if (v('limp') >= 0.5) tags.push('limps a lot');
+    if (v('minRaise') >= 0.5) tags.push('min-raises');
+    if (v('jam') >= 0.5) tags.push('shoves a lot');
+    if (v('threeBet') >= 0.12) tags.push('3-bets light');
+    if (v('heroCall') >= 0.5) tags.push('hero-calls rivers');
+    if (v('slowplay') >= 0.5) tags.push('slow-plays monsters');
+    if (v('overbet') >= 0.4) tags.push('overbets');
+    if (v('sizeTell') >= 0.6) tags.push('bet size tells');
+    else if (v('sizeTell') <= -0.6) tags.push('reverse size tells');
+    if (v('tilt') >= 0.4) tags.push('tilts');
+    if (v('adapt') >= 0.4) tags.push('adapts to you');
+    if (v('posAware') <= 0.2) tags.push('ignores position');
+  }
+  return { label, tags: tags.slice(0, 4) };
+}
+
+/** Catalogue bot whose target fingerprint is closest to `fp` (or null). */
+export function nearestBot(fp, bots = BOTS) {
+  let best = null;
+  let bestD = Infinity;
+  for (const b of bots || []) {
+    const f = b && b.fingerprint;
+    const v = f && mid(f.vpip);
+    const p = f && mid(f.pfr);
+    if (v == null || p == null) continue;
+    let d = ((fp.vpip - v) / 8) ** 2 + ((fp.pfr - p) / 6) ** 2;
+    const a = mid(f.af);
+    if (a != null && a > 0 && fp.af > 0) d += (Math.log(fp.af / a) / 0.35) ** 2;
+    const w = mid(f.wtsd);
+    if (w != null) d += ((fp.wtsd - w) / 7) ** 2;
+    if (d < bestD) {
+      bestD = d;
+      best = b;
+    }
+  }
+  return best;
+}
+
+/** Loose / tight / passive / aggressive traits of a catalogue bot, from its target fingerprint (for filters). */
+export function botTraits(bot) {
+  const f = (bot && bot.fingerprint) || {};
+  const v = mid(f.vpip);
+  const p = mid(f.pfr);
+  const a = mid(f.af);
+  const ratio = v ? (p ?? 0) / v : null;
+  const loose = v != null && v >= 28;
+  const tight = v != null && v <= 24 && v > 0;
+  let aggressive = false;
+  let passive = false;
+  if (a != null) {
+    aggressive = a >= 2.5;
+    passive = a < 1.6;
+  } else if (ratio != null && v > 0) {
+    aggressive = ratio >= 0.75;
+    passive = ratio < 0.3;
+  }
+  return { loose, tight, passive, aggressive };
+}
+
+// ------------------------------------------------------------------ saved custom bots
+
+function cleanBot(b) {
+  if (!b || typeof b !== 'object' || typeof b.id !== 'string' || !b.id) return null;
+  const name = String(b.name || '').trim().slice(0, 24) || 'My bot';
+  const base = typeof b.base === 'string' && getBot(b.base) ? b.base : getBot('abc') ? 'abc' : BOTS[0] ? BOTS[0].id : 'abc';
+  const params = {};
+  if (b.params && typeof b.params === 'object') {
+    for (const [k, v] of Object.entries(b.params)) if (typeof v === 'number' ? Number.isFinite(v) : typeof v === 'string') params[k] = v;
+  }
+  return { id: b.id.slice(0, 40), name, base, params, created: Number(b.created) || 0, updated: Number(b.updated) || 0 };
+}
+
+/** Saved custom bots (validated; storage failures give an empty list). */
+export function loadCustomBots() {
+  const raw = load('customBots', []);
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const b of raw) {
+    const c = cleanBot(b);
+    if (c && !seen.has(c.id)) {
+      seen.add(c.id);
+      out.push(c);
+    }
+  }
+  return out.slice(0, MAX_CUSTOM);
+}
+
+export function saveCustomBots(list) {
+  return save('customBots', (list || []).map(cleanBot).filter(Boolean).slice(0, MAX_CUSTOM));
+}
+
+/** Session seat config for a saved custom bot. */
+export function customSeatCfg(cb, name = cb.name) {
+  return { name, botId: cb.base, bot: { base: cb.base, params: { ...cb.params }, name: cb.name } };
+}
+
+/** The biggest differences between a custom bot and its template, e.g. ['Hands played (VPIP) 22% → 12%']. */
+export function paramChanges(cb, max = 3) {
+  const tpl = effectiveParams(getBot(cb.base));
+  const out = [];
+  for (const p of editableParams()) {
+    if (!(p.key in (cb.params || {}))) continue;
+    const a = tpl[p.key];
+    const b = clampParam(p, cb.params[p.key]);
+    if (a === b) continue;
+    const size = p.options ? 0.5 : Math.abs(b - a) / (p.max - p.min);
+    out.push({ size, text: `${p.label || p.key} ${fmtParam(p, a)} → ${fmtParam(p, b)}` });
+  }
+  return out
+    .sort((x, y) => y.size - x.size)
+    .slice(0, max)
+    .map((x) => x.text);
+}
+
+/** Pseudo catalogue entry for a custom bot (for cards, avatars and the preview). */
+export function customDef(cb) {
+  const base = getBot(cb.base);
+  const fp = estimateFingerprint({ ...effectiveParams(base), ...cb.params });
+  const style = styleLabel(fp, { ...effectiveParams(base), ...cb.params });
+  const baseName = base ? base.name : cb.base;
+  const changes = paramChanges(cb);
+  const r = (x) => Math.round(x);
+  return {
+    id: CUSTOM_PREFIX + cb.id,
+    customId: cb.id,
+    custom: true,
+    name: cb.name,
+    short: cb.name,
+    tier: 'custom',
+    difficulty: base ? base.difficulty : null,
+    style: style.label,
+    summary: `${style.tags.length ? `${style.tags[0][0].toUpperCase()}${style.tags.slice(0, 3).join(', ').slice(1)}. ` : ''}${
+      changes.length ? `Changed from ${baseName}: ${changes.join('; ')}.` : `Same settings as ${baseName}.`
+    }`,
+    howToBeat: '',
+    base: cb.base,
+    baseName,
+    fingerprint: {
+      vpip: [r(fp.ranges.vpip[0]), r(fp.ranges.vpip[1])],
+      pfr: [r(fp.ranges.pfr[0]), r(fp.ranges.pfr[1])],
+      af: [+fp.ranges.af[0].toFixed(1), +fp.ranges.af[1].toFixed(1)],
+      wtsd: [r(fp.ranges.wtsd[0]), r(fp.ranges.wtsd[1])],
+    },
+    estimated: true,
+  };
+}
+
+// ------------------------------------------------------------------ shared widgets
+
+/** Difficulty pips ●●●○○ with an accessible label. */
+export function pipsEl(d, { cls = '' } = {}) {
+  const n = Number.isFinite(d) ? Math.max(0, Math.min(5, Math.round(d))) : null;
+  const wrap = el(`span.bp-pips${cls ? '.' + cls : ''}`, { role: 'img', 'aria-label': n == null ? 'Difficulty unknown' : `Difficulty ${n} of 5`, title: n == null ? 'Difficulty unknown' : `Difficulty ${n} of 5` });
+  for (let i = 1; i <= 5; i++) wrap.append(el(`i${n != null && i <= n ? '.on' : ''}`, { 'aria-hidden': 'true' }));
+  return wrap;
+}
+
+const FP_ROWS = [
+  { key: 'vpip', label: 'VPIP', max: 100, unit: '%', what: 'hands played' },
+  { key: 'pfr', label: 'PFR', max: 100, unit: '%', what: 'preflop raises' },
+  { key: 'af', label: 'AF', max: 8, unit: '', what: 'aggression factor (bets and raises per call)' },
+  { key: 'wtsd', label: 'WTSD', max: 100, unit: '%', what: 'went to showdown' },
+];
+
+function fmtRange(r, row) {
+  const d = row.key === 'af' ? 1 : 0;
+  const a = fmtNum(r[0], d);
+  const b = fmtNum(r[1], d);
+  return `${a === b ? a : `${a}–${b}`}${row.unit}`;
+}
+
+/**
+ * Target fingerprint as four range bars (VPIP / PFR / AF / WTSD). fp = { vpip:[lo,hi]|null, ... };
+ * opts.point = { vpip, pfr, af, wtsd } draws a marker at the point estimate (builder).
+ */
+export function fingerprintEl(fp, { point = null, label = 'Target stats' } = {}) {
+  const dl = el('dl.bp-fp', { 'aria-label': label });
+  for (const row of FP_ROWS) {
+    const r = fp && Array.isArray(fp[row.key]) && fp[row.key].every(Number.isFinite) ? fp[row.key] : null;
+    const bar = el('span.bp-fp-bar', { 'aria-hidden': 'true' });
+    if (r) {
+      const lo = Math.max(0, Math.min(1, r[0] / row.max));
+      const hi = Math.max(0, Math.min(1, r[1] / row.max));
+      bar.append(el('span.bp-fp-range', { style: { left: `${lo * 100}%`, width: `${Math.max(0.03, hi - lo) * 100}%` } }));
+      const pt = point && Number.isFinite(point[row.key]) ? Math.max(0, Math.min(1, point[row.key] / row.max)) : null;
+      if (pt != null) bar.append(el('span.bp-fp-point', { style: { left: `${pt * 100}%` } }));
+    } else bar.classList.add('is-empty');
+    const text = r ? (point && Number.isFinite(point[row.key]) ? `≈${fmtNum(point[row.key], row.key === 'af' ? 1 : 0)}${row.unit}` : fmtRange(r, row)) : 'n/a';
+    dl.append(
+      el('div.bp-fp-row', { title: `${row.label}: ${row.what}${r ? ` — ${fmtRange(r, row)}` : ' — not applicable'}` }, el('dt', {}, row.label), el('dd', {}, bar, el('span.bp-fp-val', {}, text))),
+    );
+  }
+  return dl;
+}
+
+/** Generated avatar for a catalogue or custom bot. */
+export function botAvatar(def, { size = 44, hidden = false } = {}) {
+  if (!def) return avatarEl({ name: '?', hidden: true, size });
+  return avatarEl({ name: def.short || def.name, key: def.custom ? def.id : def.id, tier: def.tier, hidden, size });
+}
+
+export function tierLabel(tier) {
+  return tier === 'custom' ? 'Custom' : TIER_LABELS[tier] || 'Bot';
+}
+
+// ------------------------------------------------------------------ builder modal
+
+function fmtParam(p, v) {
+  if (p.options) {
+    const o = p.options.find((x) => optionValue(x) === v);
+    return o && typeof o === 'object' ? o.label || String(o.value) : String(v);
+  }
+  const step = p.step > 0 ? p.step : 0.01;
+  const decimals = Math.min(3, Math.max(0, Math.ceil(-Math.log10(step) - 1e-9)));
+  if (p.min >= 0 && p.max <= 1 && step < 1) return `${fmtNum(v * 100, decimals > 2 ? 1 : 0)}%`;
+  if (p.min < 0) {
+    const s = fmtNum(Math.abs(v), Math.max(2, decimals));
+    return v > 0 ? `+${s}` : v < 0 ? `−${s}` : s;
+  }
+  return fmtNum(v, decimals);
+}
+
+let uid = 0;
+
+function focusables(root) {
+  return [...root.querySelectorAll('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea, summary, [href], [tabindex]:not([tabindex="-1"])')].filter(
+    (n) => n.offsetParent !== null || n === document.activeElement,
+  );
+}
+
+// Modal layers (the picker drawer, the builder dialog): one document-level key handler serves the topmost layer, so
+// Esc and the Tab trap keep working even when focus was lost (e.g. the focused button was re-rendered away).
+const layers = [];
+
+function onLayerKey(e) {
+  const top = layers[layers.length - 1];
+  if (!top || (e.key !== 'Escape' && e.key !== 'Tab')) return;
+  const t = e.target;
+  if (e.key === 'Escape') {
+    // a search box with text clears itself first
+    if (t && t.matches && t.matches('input[type="search"]') && t.value) return;
+    e.stopPropagation();
+    e.preventDefault();
+    top.onEscape();
+    return;
+  }
+  const list = focusables(top.box);
+  if (!list.length) return;
+  const first = list[0];
+  const last = list[list.length - 1];
+  if (!top.box.contains(document.activeElement)) {
+    e.preventDefault();
+    (e.shiftKey ? last : first).focus();
+  } else if (e.shiftKey && document.activeElement === first) {
+    e.preventDefault();
+    last.focus();
+  } else if (!e.shiftKey && document.activeElement === last) {
+    e.preventDefault();
+    first.focus();
+  }
+}
+
+/** Make `box` the topmost modal layer: Esc calls onEscape, Tab stays inside. Returns the function that removes it. */
+export function pushLayer(box, onEscape) {
+  const layer = { box, onEscape };
+  layers.push(layer);
+  if (layers.length === 1) document.addEventListener('keydown', onLayerKey, true);
+  return () => {
+    const i = layers.indexOf(layer);
+    if (i >= 0) layers.splice(i, 1);
+    if (!layers.length) document.removeEventListener('keydown', onLayerKey, true);
+  };
+}
+
+/**
+ * Open the builder.
+ * opts = { host (element to mount into), template (catalogue bot id to start from), editing (saved custom bot to edit),
+ *          seatLabel (string: shows 'Save & seat it'), onSave(customBot, { assign }), onClose() }
+ * Returns { close() }.
+ */
+export function openBotBuilder({ host, template = null, editing = null, seatLabel = null, onSave = () => {}, onClose = () => {} } = {}) {
+  const n = ++uid;
+  const opener = document.activeElement;
+  const fallbackId = getBot('abc') ? 'abc' : BOTS[0] ? BOTS[0].id : null;
+  let base = editing ? editing.base : template && getBot(template) ? template : fallbackId;
+  const baseDef = () => getBot(base);
+  let values = editing ? { ...effectiveParams(getBot(editing.base)), ...pickParams(editing.params) } : effectiveParams(baseDef());
+  let name = editing ? editing.name : baseDef() ? `${(baseDef().short || baseDef().name).slice(0, 14)} copy` : 'My bot';
+  let dirty = false;
+  const params = editableParams();
+
+  function pickParams(src) {
+    const out = {};
+    for (const p of params) if (src && p.key in src) out[p.key] = clampParam(p, src[p.key]);
+    return out;
+  }
+
+  // ---- header + identity
+  const title = el(`h2.bb-title#bb-title-${n}`, {}, editing ? `Edit “${editing.name}”` : 'Create a bot');
+  const closeBtn = el('button.bb-icon-btn', { type: 'button', 'aria-label': 'Close the bot builder', title: 'Close (Esc)' }, closeIcon());
+  const nameInput = el(`input.bb-input#bb-name-${n}`, { type: 'text', maxlength: '20', autocomplete: 'off', spellcheck: 'false', value: name, 'aria-describedby': `bb-name-err-${n}` });
+  const nameErr = el(`p.bb-error#bb-name-err-${n}`, { 'aria-live': 'polite' });
+  const tplSelect = el(`select.bb-select#bb-tpl-${n}`, {});
+  const tiers = [];
+  for (const b of BOTS) if (!tiers.includes(b.tier)) tiers.push(b.tier);
+  for (const t of tiers) {
+    const og = el('optgroup', { label: tierLabel(t) });
+    for (const b of BOTS.filter((x) => x.tier === t)) og.append(el('option', { value: b.id }, b.name));
+    tplSelect.append(og);
+  }
+  tplSelect.value = base || '';
+  const tplNote = el('p.bb-note');
+  const identity = el(
+    'div.bb-identity',
+    {},
+    el('div.bb-field', {}, el('label.bb-label', { for: `bb-name-${n}` }, 'Name'), nameInput, nameErr),
+    el('div.bb-field', {}, el('label.bb-label', { for: `bb-tpl-${n}` }, 'Start from'), tplSelect),
+  );
+
+  // ---- sliders, grouped
+  const groups = [];
+  for (const p of params) {
+    const g = p.group || 'Other';
+    if (!groups.includes(g)) groups.push(g);
+  }
+  groups.sort((a, b) => (GROUP_ORDER.indexOf(a) + 1 || 99) - (GROUP_ORDER.indexOf(b) + 1 || 99));
+  const rows = new Map(); // key -> { input, out, row, p }
+  const groupEls = new Map();
+  const sliderBox = el('div.bb-groups');
+  groups.forEach((g, gi) => {
+    const list = params.filter((p) => (p.group || 'Other') === g);
+    const badge = el('span.bb-changed-count');
+    const det = el('details.bb-group', { open: gi === 0 }, el('summary.bb-group-head', {}, el('span.bb-group-name', {}, g), el('span.bb-group-n', {}, `${list.length}`), badge));
+    const body = el('div.bb-group-body');
+    for (const p of list) {
+      const id = `bb-p-${n}-${p.key}`;
+      let input;
+      if (p.options) {
+        input = el(`select.bb-select#${id}`, {}, p.options.map((o) => el('option', { value: String(optionValue(o)) }, typeof o === 'object' ? o.label || String(o.value) : String(o))));
+      } else {
+        input = el(`input.bb-range#${id}`, { type: 'range', min: String(p.min), max: String(p.max), step: String(p.step > 0 ? p.step : 0.01) });
+      }
+      const out = el('output.bb-val', { for: id });
+      const reset = el('button.bb-reset', { type: 'button', title: 'Back to the template value', 'aria-label': `Reset ${p.label} to the template value` }, '↺');
+      const row = el(
+        `div.bb-row${p.options ? '.is-option' : ''}`,
+        { 'data-key': p.key },
+        el('div.bb-row-head', {}, el('label.bb-row-label', { for: id }, p.label || p.key), reset, out),
+        input,
+        p.help ? el('p.bb-help', {}, p.help) : null,
+      );
+      const onInput = () => {
+        const raw = p.options ? input.value : Number(input.value);
+        const opt = p.options ? p.options.map(optionValue).find((x) => String(x) === raw) : raw;
+        values[p.key] = clampParam(p, opt);
+        // PFR can never exceed VPIP
+        if (p.key === 'vpip' && 'pfr' in values && values.pfr > values.vpip) values.pfr = values.vpip;
+        if (p.key === 'pfr' && 'vpip' in values && values.pfr > values.vpip) values.pfr = values.vpip;
+        dirty = true;
+        sync();
+      };
+      input.addEventListener('input', onInput);
+      input.addEventListener('change', onInput);
+      reset.addEventListener('click', () => {
+        const t = effectiveParams(baseDef());
+        values[p.key] = t[p.key];
+        sync();
+        input.focus();
+      });
+      rows.set(p.key, { input, out, row, p, reset });
+      body.append(row);
+    }
+    det.append(body);
+    groupEls.set(g, { det, badge, keys: list.map((p) => p.key) });
+    sliderBox.append(det);
+  });
+  if (!params.length) sliderBox.append(el('p.bb-empty', {}, 'This catalogue has no adjustable parameters.'));
+
+  // ---- prediction panel
+  const predStyle = el('p.bb-style');
+  const predTags = el('div.bb-tags');
+  const predFp = el('div.bb-fp');
+  const predNear = el('p.bb-near');
+  const pred = el(
+    'section.bb-pred',
+    { 'aria-label': 'Predicted style', 'aria-live': 'polite' },
+    el('h3.bb-pred-h', {}, 'Predicted style'),
+    predStyle,
+    predTags,
+    predFp,
+    predNear,
+    el('p.bb-fine', {}, 'Rough estimate from the sliders, fitted to the catalogue’s target stats — not a simulation.'),
+  );
+
+  // ---- footer
+  const randomBtn = el('button.bb-btn.bb-btn-ghost', { type: 'button' }, 'Randomize');
+  const resetAll = el('button.bb-btn.bb-btn-ghost', { type: 'button' }, 'Reset to template');
+  const cancelBtn = el('button.bb-btn', { type: 'button' }, 'Cancel');
+  const saveBtn = el('button.bb-btn.bb-btn-primary', { type: 'button', 'data-action': 'save' }, editing ? 'Save changes' : 'Save bot');
+  const seatBtn = seatLabel ? el('button.bb-btn.bb-btn-primary', { type: 'button', 'data-action': 'save-seat' }, `Save & use for ${seatLabel}`) : null;
+  const foot = el('footer.bb-foot', {}, el('div.bb-foot-left', {}, randomBtn, resetAll), el('div.bb-foot-right', {}, cancelBtn, saveBtn, seatBtn));
+
+  const dialog = el(
+    'div.bb-dialog',
+    { role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': `bb-title-${n}` },
+    el('header.bb-head', {}, title, closeBtn),
+    el('div.bb-body', {}, el('div.bb-main', {}, identity, tplNote, sliderBox), el('aside.bb-side', {}, pred)),
+    foot,
+  );
+  const backdrop = el('div.bb-backdrop', {}, dialog);
+
+  function sync() {
+    const tpl = effectiveParams(baseDef());
+    for (const [key, r] of rows) {
+      const v = values[key];
+      if (r.p.options) r.input.value = String(v);
+      else if (Number(r.input.value) !== v) r.input.value = String(v);
+      r.out.textContent = fmtParam(r.p, v);
+      const changed = v !== tpl[key];
+      r.row.classList.toggle('is-changed', changed);
+      r.reset.hidden = !changed;
+      if (!r.p.options) {
+        const frac = (v - r.p.min) / (r.p.max - r.p.min);
+        r.input.style.setProperty('--fill', `${Math.round(frac * 1000) / 10}%`);
+        r.input.setAttribute('aria-valuetext', fmtParam(r.p, v));
+      }
+    }
+    for (const g of groupEls.values()) {
+      const c = g.keys.filter((k) => values[k] !== tpl[k]).length;
+      g.badge.textContent = c ? `${c} changed` : '';
+    }
+    const def = baseDef();
+    tplNote.textContent =
+      def && def.engine && def.engine !== 'policy'
+        ? `${def.name} has its own special logic; the sliders tune only the parts it shares with the standard bot brain.`
+        : '';
+    tplNote.hidden = !tplNote.textContent;
+    const full = { ...values };
+    const fp = estimateFingerprint(full);
+    const st = styleLabel(fp, full);
+    predStyle.textContent = st.label;
+    clear(predTags).append(...st.tags.map((t) => el('span.bb-tag', {}, t)));
+    clear(predFp).append(fingerprintEl(fp.ranges, { point: fp, label: 'Estimated stats' }));
+    const near = nearestBot(fp);
+    clear(predNear);
+    if (near) predNear.append(el('span.bb-near-l', {}, 'Closest catalogue bot'), el('span.bb-near-b', {}, botAvatar(near, { size: 24 }), el('span', {}, near.name)));
+  }
+
+  function setTemplate(id) {
+    base = id;
+    values = effectiveParams(baseDef());
+    if (!dirtyName) {
+      const d = baseDef();
+      name = d ? `${(d.short || d.name).slice(0, 14)} copy` : name;
+      nameInput.value = name;
+    }
+    sync();
+  }
+  let dirtyName = !!editing;
+  nameInput.addEventListener('input', () => {
+    dirtyName = true;
+    nameErr.textContent = '';
+    nameInput.removeAttribute('aria-invalid');
+  });
+  tplSelect.addEventListener('change', () => setTemplate(tplSelect.value));
+  resetAll.addEventListener('click', () => {
+    values = effectiveParams(baseDef());
+    sync();
+  });
+  randomBtn.addEventListener('click', () => {
+    for (const p of params) {
+      if (p.options) values[p.key] = optionValue(p.options[Math.floor(Math.random() * p.options.length)]);
+      else values[p.key] = clampParam(p, p.min + Math.random() * (p.max - p.min));
+    }
+    // keep the result playable: no more than a little blundering, PFR <= VPIP
+    if ('blunder' in values) values.blunder = clampParam(rows.get('blunder').p, Math.random() * 0.2);
+    if ('vpip' in values && 'pfr' in values && values.pfr > values.vpip) values.pfr = values.vpip;
+    dirty = true;
+    sync();
+  });
+
+  function doSave(assign) {
+    const nm = nameInput.value.trim();
+    if (!nm) {
+      nameErr.textContent = 'Give your bot a name.';
+      nameInput.setAttribute('aria-invalid', 'true');
+      nameInput.focus();
+      return;
+    }
+    const now = Date.now();
+    const bot = {
+      id: editing ? editing.id : `b${now.toString(36)}${Math.floor(Math.random() * 1e6).toString(36)}`,
+      name: nm.slice(0, 20),
+      base,
+      params: { ...values },
+      created: editing ? editing.created || now : now,
+      updated: now,
+    };
+    close(true);
+    try {
+      onSave(bot, { assign });
+    } catch (err) {
+      console.error('[botbuilder] onSave failed:', err);
+    }
+  }
+  saveBtn.addEventListener('click', () => doSave(false));
+  if (seatBtn) seatBtn.addEventListener('click', () => doSave(true));
+  cancelBtn.addEventListener('click', () => close());
+  closeBtn.addEventListener('click', () => close());
+  backdrop.addEventListener('mousedown', (e) => {
+    if (e.target === backdrop) close();
+  });
+  const popLayer = pushLayer(dialog, () => close());
+
+  let closed = false;
+  function close(saved = false) {
+    if (closed) return;
+    closed = true;
+    popLayer();
+    backdrop.remove();
+    try {
+      onClose({ saved, dirty });
+    } catch (err) {
+      console.error('[botbuilder] onClose failed:', err);
+    }
+    if (opener && opener.isConnected && typeof opener.focus === 'function') opener.focus();
+  }
+
+  sync();
+  host.append(backdrop);
+  nameInput.focus();
+  nameInput.select();
+  return { close: () => close(), el: dialog };
+}
+
+export function closeIcon() {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('width', '20');
+  svg.setAttribute('height', '20');
+  svg.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS(ns, 'path');
+  path.setAttribute('d', 'M6 6l12 12M18 6L6 18');
+  path.setAttribute('stroke', 'currentColor');
+  path.setAttribute('stroke-width', '2');
+  path.setAttribute('stroke-linecap', 'round');
+  path.setAttribute('fill', 'none');
+  svg.append(path);
+  return svg;
+}

@@ -2,38 +2,65 @@
 <html lang="en" data-theme="dark">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>PokerSim — learn statistics through poker</title>
-    <meta name="description" content="A Texas Hold'em simulator that shows the statistics behind every decision: equity, EV, pot odds, variance, confidence intervals and Bayes." />
-    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>♠</text></svg>" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="dark light" />
+    <title>PokerSim - poker practice table</title>
+    <meta name="description" content="PokerSim - poker practice table: play No-Limit Hold'em against dozens of bot styles, with an optional coach and stats overlay." />
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='22' fill='%23165c3b'/><text x='50' y='72' font-size='64' text-anchor='middle' fill='white'>♠</text></svg>" />
     <link rel="stylesheet" href="css/styles.css" />
+    <link rel="stylesheet" href="css/lobby.css" />
+    <link rel="stylesheet" href="css/overlay.css" />
   </head>
   <body>
-    <header class="topbar">
-      <div class="brand"><span class="logo">♠</span> PokerSim <span class="tagline">statistics you can play</span></div>
-      <nav class="tabs" role="tablist">
-        <button class="tab" data-tab="play">Play</button>
-        <button class="tab" data-tab="equity">Equity Lab</button>
-        <button class="tab" data-tab="odds">Odds &amp; EV</button>
-        <button class="tab" data-tab="probability">Probability</button>
-        <button class="tab" data-tab="ranges">Ranges &amp; Bayes</button>
-        <button class="tab" data-tab="variance">Variance</button>
-        <button class="tab" data-tab="learn">Learn</button>
-      </nav>
-      <div class="top-tools">
-        <label class="check small" title="Clubs green, diamonds blue: easier to read suits"><input type="checkbox" id="four-color" /> 4-color deck</label>
-        <button class="btn small ghost" id="theme-toggle" title="Toggle light/dark">◐</button>
-      </div>
-    </header>
-    <main>
-      <section class="tab-panel" id="tab-play" hidden></section>
-      <section class="tab-panel" id="tab-equity" hidden></section>
-      <section class="tab-panel" id="tab-odds" hidden></section>
-      <section class="tab-panel" id="tab-probability" hidden></section>
-      <section class="tab-panel" id="tab-ranges" hidden></section>
-      <section class="tab-panel" id="tab-variance" hidden></section>
-      <section class="tab-panel" id="tab-learn" hidden></section>
-    </main>
+    <div id="app" class="app" data-screen="lobby">
+      <header id="topbar" class="topbar">
+        <div class="tb-left">
+          <button id="btn-menu" class="tb-btn icon" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="app-menu" title="Menu">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" /></svg>
+            <span class="sr-only">Menu</span>
+          </button>
+          <span class="brand" aria-hidden="true"><span class="brand-mark">♠</span><span class="brand-name">PokerSim</span></span>
+          <span id="mode-chip" class="mode-chip" aria-live="off">Practice table</span>
+        </div>
+        <div class="tb-center">
+          <button id="result-chip" class="result-chip" type="button" title="Session results (opens the Session tab)" hidden>+0 bb</button>
+        </div>
+        <div class="tb-right">
+          <button id="btn-pause" class="tb-btn" type="button" aria-pressed="false" title="Pause / resume (P)">
+            <svg class="ic-pause" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14M16 5v14" /></svg>
+            <svg class="ic-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5l12 7-12 7z" /></svg>
+            <span class="tb-label">Pause</span>
+          </button>
+          <button id="btn-speed" class="tb-btn" type="button" title="Speed ([ and ])"><span class="tb-label">Normal</span></button>
+          <button id="btn-sound" class="tb-btn icon" type="button" aria-pressed="true" title="Sound on / off (M)">
+            <svg class="ic-sound" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4z" /><path d="M16.5 8.5a5 5 0 0 1 0 7" /></svg>
+            <svg class="ic-mute" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4z" /><path d="M17 9l5 6M22 9l-5 6" /></svg>
+            <span class="sr-only">Sound</span>
+          </button>
+          <button id="btn-hud" class="tb-btn" type="button" aria-pressed="false" title="On-table HUD layer (H)"><span class="tb-label">HUD</span><kbd>H</kbd></button>
+          <button id="btn-coach" class="tb-btn coach" type="button" aria-pressed="false" aria-controls="overlay" title="Coach &amp; Stats overlay (O)">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19V9M10 19V5M16 19v-7M22 19H2" /></svg>
+            <span class="tb-label">Coach &amp; Stats</span><kbd>O</kbd><span class="unseen-dot" aria-hidden="true"></span>
+          </button>
+        </div>
+      </header>
+
+      <main id="stage" class="stage" aria-label="Poker table">
+        <div id="table" class="table"></div>
+      </main>
+
+      <section id="drill" class="drill-slot" aria-label="Push/fold drill" hidden></section>
+
+      <section id="dock" class="dock" aria-label="Your actions"></section>
+
+      <aside id="overlay" class="overlay" aria-label="Coach and stats" hidden></aside>
+
+      <section id="lobby" class="lobby-view" aria-label="Game setup"></section>
+
+      <div id="toasts" class="toasts" aria-live="polite"></div>
+      <div id="modal-root" class="modal-root"></div>
+      <div id="sr-live" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+    </div>
     <noscript>PokerSim needs JavaScript.</noscript>
     <script type="module" src="src/ui/app.js"></script>
   </body>

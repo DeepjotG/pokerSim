@@ -1,7 +1,6 @@
-// Small DOM + formatting helpers shared by every tab.
+// Small DOM + formatting helpers shared by the UI modules.
 
 import { RANKS, SUIT_SYMBOLS, rankOf, suitOf, parseCards } from '../core/cards.js';
-import { GLOSSARY } from './glossary.js';
 
 export const $ = (sel, root = document) => root.querySelector(sel);
 export const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -79,12 +78,11 @@ export function cardText(cards) {
   );
 }
 
-// ------------------------------------------------------------------ teaching widgets
+// ------------------------------------------------------------------ widgets
 
-/** A glossary term with hover definition; click jumps to the Learn tab. */
-export function term(label, key) {
-  const g = GLOSSARY[key];
-  return el('span.term', { 'data-term': key, tabindex: 0, title: g ? g.short : '' }, label);
+/** A label with an explanation shown on hover / focus (and to screen readers). */
+export function tip(label, explanation) {
+  return el('span.tip', { tabindex: 0, title: explanation, 'aria-label': `${label}: ${explanation}` }, label);
 }
 
 /** Collapsible "Show the math" block. `body` is trusted HTML written by us. */
