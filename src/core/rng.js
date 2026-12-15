@@ -23,6 +23,38 @@ export function randomSeed() {
   return Math.floor(Math.random() * 4294967296);
 }
 
+/** MurmurHash3's 32-bit finalizer: a fast avalanche mix. */
+function fmix32(h) {
+  h ^= h >>> 16;
+  h = Math.imul(h, 0x85ebca6b);
+  h ^= h >>> 13;
+  h = Math.imul(h, 0xc2b2ae35);
+  h ^= h >>> 16;
+  return h >>> 0;
+}
+
+/** FNV-1a hash of a string. */
+function hashLabel(str) {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) h = Math.imul(h ^ str.charCodeAt(i), 16777619);
+  return h >>> 0;
+}
+
+const DERIVE_ROUNDS = 4096;
+
+/**
+ * Seed of an independent named sub-stream of `seed` (e.g. 'bot:3', a bot's private RNG). Deterministic, so a seeded
+ * session still replays exactly, and one-way: every round mixes the parent seed in again, so the rounds cannot be
+ * undone one by one. Getting the parent back from a derived seed (or from the numbers an RNG seeded with it
+ * produces) takes a search over all 2^32 parent seeds at DERIVE_ROUNDS mixes per try.
+ */
+export function deriveSeed(seed, label = '') {
+  const s = seed >>> 0;
+  let h = hashLabel(String(label)) ^ 0x9e3779b9;
+  for (let i = 0; i < DERIVE_ROUNDS; i++) h = fmix32(((h ^ s) + i) >>> 0);
+  return h;
+}
+
 export class RNG {
   constructor(seed = randomSeed()) {
     this.seed = seed >>> 0;

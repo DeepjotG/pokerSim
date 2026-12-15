@@ -1,7 +1,9 @@
 // No-Limit Texas Hold'em game engine (2–9 players).
 //
-// Handles blinds, betting rounds, minimum raises (incl. short all-ins that do not
-// reopen the betting), uncalled-bet refunds, side pots, split pots and odd chips.
+// Handles blinds (with the TDA dead button when players bust, and the heads-up button
+// adjustment), classic and big-blind antes (a big-blind ante is dead money for the main
+// pot), betting rounds, minimum raises (incl. short all-ins that do not reopen the
+// betting), uncalled-bet refunds, side pots, split pots and odd chips.
 // It also computes "all-in adjusted EV": when the money goes in before the river,
 // each player's equity × pot is what they *deserved* — the gap to what they actually
 // won is pure luck (variance).
@@ -23,7 +25,9 @@ export class Game {
     this.rng = new RNG(seed);
     this.evRng = new RNG((this.rng.seed ^ 0x9e3779b9) >>> 0);
     this.seed = this.rng.seed;
-    this.id = `g${this.seed.toString(36)}${(Game.counter = (Game.counter || 0) + 1).toString(36)}`; // unique per Game instance
+    // unique per Game instance in this process. It reaches every view (handId), so it must never carry the seed: the
+    // seed replays the whole deck.
+    this.id = `g${(Game.counter = (Game.counter || 0) + 1).toString(36)}`;
     this.smallBlind = smallBlind;
     this.bigBlind = bigBlind;
     this.ante = ante;
@@ -40,6 +44,7 @@ export class Game {
       rebuys: 0,
     }));
     this.dealer = this.rng.int(seats.length) - 1;
+    this.lastBlinds = null; // { sbSeat, bb, headsUp } of the last hand, for the dead-button rule (null = rotate)
     this.handNumber = 0;
     this.hand = null;
     this.deck = new Deck(this.rng);
@@ -85,28 +90,28 @@ export class Game {
         allIn: false,
         bet: 0,
         contributed: 0,
+        dead: 0, // the part of `contributed` that is dead money (a big-blind ante): never matched, never returned
         hasActed: false,
         mayRaise: true,
         startStack: p.stack,
       });
     }
-    this.dealer = this._nextInHand(this.dealer);
-    const headsUp = inHand.length === 2;
-    const sb = headsUp ? this.dealer : this._nextInHand(this.dealer);
-    const bb = this._nextInHand(sb);
+    const { dealer, sb, bb, sbSeat } = this._buttonAndBlinds(inHand.length);
+    this.dealer = dealer;
+    this.lastBlinds = { sbSeat, bb, headsUp: inHand.length === 2 };
     this.deck.shuffle();
     for (const p of this.players) if (p.inHand) p.hole = this.deck.deal(2);
 
     this.hand = {
       number: this.handNumber,
-      dealer: this.dealer,
-      sb,
+      dealer: this.dealer, // may be an empty seat (dead button)
+      sb, // -1: no small blind this hand (dead small blind)
       bb,
       smallBlind: this.smallBlind,
       bigBlind: this.bigBlind,
       ante: this.ante,
       anteType: this.anteType,
-      positions: positionsFor(this.players, this.dealer),
+      positions: positionsFor(this.players, this.dealer, { sb }),
       startStacks: this.players.map((p) => p.stack),
       board: [],
       street: 'preflop',
@@ -121,7 +126,7 @@ export class Game {
     };
     const bbAnte = this.anteType === 'bb';
     if (this.ante > 0 && !bbAnte) for (const p of this.players) if (p.inHand) this._post(p.id, this.ante, 'ante');
-    this._post(sb, this.smallBlind, 'sb');
+    if (sb >= 0) this._post(sb, this.smallBlind, 'sb');
     this._post(bb, this.bigBlind, 'bb');
     // big-blind ante: the BB pays the whole table's ante, after the blind (the blind has priority when short)
     if (this.ante > 0 && bbAnte) this._post(bb, this.ante, 'ante');
@@ -130,14 +135,52 @@ export class Game {
     return this.hand;
   }
 
+  /**
+   * Button and blinds of the next hand. The first hand (or one after placeButton()) rotates the button to the next
+   * player with chips and the blinds follow it. After that, the TDA dead-button rule: the big blind moves to the next
+   * player with chips, so when players bust nobody skips the big blind or pays it early; the small blind is the last
+   * big blind's seat (dead, i.e. not posted, if that player busted) and the button goes to the last small blind's seat,
+   * even if that seat is now empty. Heads-up the button posts the small blind and the last hand's big blind does not
+   * post it again (the button is adjusted when the table goes heads-up).
+   */
+  _buttonAndBlinds(nIn) {
+    const last = this.lastBlinds;
+    if (last && nIn === 2) {
+      const bb = this._nextInHand(last.bb);
+      const dealer = this._nextInHand(bb); // the other player
+      return { dealer, sb: dealer, bb, sbSeat: dealer };
+    }
+    if (last && !last.headsUp) {
+      const sb = this.players[last.bb].stack > 0 ? last.bb : -1;
+      return { dealer: last.sbSeat, sb, bb: this._nextInHand(last.bb), sbSeat: last.bb };
+    }
+    // first hand, a placed button, or more players than a heads-up last hand: plain rotation
+    const dealer = this._nextInHand(this.dealer);
+    const sb = nIn === 2 ? dealer : this._nextInHand(dealer);
+    return { dealer, sb, bb: this._nextInHand(sb), sbSeat: sb };
+  }
+
+  /** Put the button on `seat` (a player with chips) for the next hand; the blinds follow it (drills). */
+  placeButton(seat) {
+    this.dealer = seat - 1; // startHand rotates the button to the next seat with chips
+    this.lastBlinds = null;
+  }
+
   _post(i, amount, kind) {
     const p = this.players[i];
     const a = Math.min(amount, p.stack);
     p.stack -= a;
-    if (kind !== 'ante') p.bet += a; // antes are dead money: they never count toward calling
+    if (kind !== 'ante') p.bet += a; // antes never count toward calling
     p.contributed += a;
+    // A big-blind ante is dead money for the main pot: the other players never match it (it sets no side-pot level)
+    // and it never comes back as an uncalled bet. Classic antes are posted by everyone, so they stay live money.
+    const dead = kind === 'ante' && this.hand.anteType === 'bb';
+    if (dead) p.dead += a;
     if (p.stack === 0) p.allIn = true;
-    this.hand.events.push({ type: 'post', player: i, kind, amount: a });
+    const ev = { type: 'post', player: i, kind, amount: a };
+    if (dead) ev.dead = true;
+    if (p.stack === 0) ev.allIn = true;
+    this.hand.events.push(ev);
   }
 
   _nextInHand(from) {
@@ -291,6 +334,8 @@ export class Game {
       }
       case 'raise': {
         if (!la.canRaise) throw new Error('Raising is not allowed here');
+        // NaN/undefined would pass every min/max comparison below and poison the stacks; Infinity = all-in
+        if (typeof action.amount !== 'number' || Number.isNaN(action.amount)) throw new Error('The raise amount must be a number of chips');
         let to = Math.round(action.amount);
         if (to > la.maxRaiseTo) to = la.maxRaiseTo;
         if (to < la.minRaiseTo && to !== la.maxRaiseTo) throw new Error(`Minimum raise is to ${la.minRaiseTo}`);
@@ -353,7 +398,10 @@ export class Game {
       h.toAct = this._nextActive(lastActor ?? h.toAct);
       return;
     }
-    // Betting round over. Will anyone bet again?
+    // Betting round over: the part of a bet that nobody can call goes back now, before any more cards are dealt (an
+    // all-in for more than everyone else would otherwise inflate the pot on every street of the run-out).
+    this._refundUncalled();
+    // Will anyone bet again?
     const canBet = this.livePlayers().filter((p) => !p.allIn).length >= 2;
     if (h.street === 'river') return this._finish(true);
     if (!canBet && !h.allIn) {
@@ -386,16 +434,20 @@ export class Game {
 
   // ---------------------------------------------------------------- settlement
 
-  /** Split contributions into main pot + side pots. */
+  /**
+   * Split contributions into main pot + side pots. Levels come from the live money only; dead money (a big-blind
+   * ante) is never matched, so it sets no level and goes to the main pot.
+   */
   computePots() {
-    const ps = this.players.filter((p) => p.contributed > 0);
-    const levels = [...new Set(ps.map((p) => p.contributed))].sort((a, b) => a - b);
+    const live = (p) => p.contributed - (p.dead || 0);
+    const ps = this.players.filter((p) => live(p) > 0);
+    const levels = [...new Set(ps.map(live))].sort((a, b) => a - b);
     const pots = [];
     let prev = 0;
     for (const L of levels) {
       let amount = 0;
-      for (const p of ps) amount += Math.min(p.contributed, L) - Math.min(p.contributed, prev);
-      const eligible = this.players.filter((p) => p.inHand && !p.folded && p.contributed >= L).map((p) => p.id);
+      for (const p of ps) amount += Math.min(live(p), L) - Math.min(live(p), prev);
+      const eligible = this.players.filter((p) => p.inHand && !p.folded && live(p) >= L).map((p) => p.id);
       prev = L;
       if (amount === 0) continue;
       const last = pots[pots.length - 1];
@@ -403,14 +455,21 @@ export class Game {
       else if (last && last.eligible.join() === eligible.join()) last.amount += amount;
       else pots.push({ amount, eligible });
     }
+    const dead = this.players.reduce((s, p) => s + (p.dead || 0), 0);
+    if (dead > 0) {
+      if (pots.length) pots[0].amount += dead;
+      else pots.push({ amount: dead, eligible: this.livePlayers().map((p) => p.id) });
+    }
     return pots;
   }
 
+  /** Return the part of the biggest live contribution that nobody matched (dead money is never returned). */
   _refundUncalled() {
-    const sorted = [...this.players].sort((a, b) => b.contributed - a.contributed);
+    const live = (p) => p.contributed - (p.dead || 0);
+    const sorted = [...this.players].sort((a, b) => live(b) - live(a));
     const [top, second] = sorted;
-    if (top.contributed > second.contributed) {
-      const refund = top.contributed - second.contributed;
+    if (live(top) > live(second)) {
+      const refund = live(top) - live(second);
       top.contributed -= refund;
       top.bet = Math.max(0, top.bet - refund);
       top.stack += refund;
@@ -441,12 +500,15 @@ export class Game {
       let odd = pot.amount - share * winners.length;
       // odd chips go to winners closest to the left of the dealer
       const order = [...winners].sort((a, b) => this._distFromDealer(a) - this._distFromDealer(b));
+      const got = {};
       for (const w of order) {
         const extra = odd > 0 ? 1 : 0;
         odd -= extra;
+        got[w] = share + extra;
         won[w] += share + extra;
         this.players[w].stack += share + extra;
       }
+      pot.shares = winners.map((w) => got[w]); // what each winner took from this pot (split pots, odd chips)
     }
 
     // All-in adjusted EV
@@ -495,6 +557,7 @@ export class Game {
       hand: clone(this.hand),
       deck: { cards: [...this.deck.cards], pos: this.deck.pos },
       dealer: this.dealer,
+      lastBlinds: this.lastBlinds ? { ...this.lastBlinds } : null,
       handNumber: this.handNumber,
       rng: this.rng.getState(),
       evRng: this.evRng.getState(),
@@ -519,6 +582,7 @@ export class Game {
     this.deck.cards = [...s.deck.cards];
     this.deck.pos = s.deck.pos;
     this.dealer = s.dealer;
+    this.lastBlinds = s.lastBlinds ? { ...s.lastBlinds } : null;
     this.handNumber = s.handNumber;
     this.rng.setState(s.rng);
     this.evRng.setState(s.evRng);
@@ -542,21 +606,30 @@ export const POSITION_NAMES = {
   9: ['UTG', 'UTG+1', 'UTG+2', 'LJ', 'HJ', 'CO', 'BTN', 'SB', 'BB'],
 };
 
-/** Map seat id -> position name for the players with chips, given the dealer seat. */
-export function positionsFor(players, dealer) {
+/**
+ * Map seat id -> position name for the players dealt in, given the button seat (which may be an empty seat: dead
+ * button; the last player before it then acts last after the flop and is named BTN). { sb: -1 } means a dead small
+ * blind: the positions are those of a table one seat larger, without the SB.
+ */
+export function positionsFor(players, dealer, { sb } = {}) {
   const n = players.length;
   const seated = [];
   for (let k = 1; k <= n; k++) {
     const i = (dealer + k) % n; // starts left of the dealer
     if (players[i].inHand) seated.push(i);
   }
-  // seated = [SB, BB, UTG, ..., BTN] for 3+ players; [BB, BTN/SB] heads-up
+  // seated = [SB, BB, UTG, ..., BTN] for 3+ players; [BB, BTN/SB] heads-up; [BB, UTG, ..., BTN] with a dead SB
   const m = seated.length;
   const names = POSITION_NAMES[m] || POSITION_NAMES[9];
   const out = {};
   if (m === 2) {
     out[dealer] = 'SB';
     out[seated[0] === dealer ? seated[1] : seated[0]] = 'BB';
+    return out;
+  }
+  const noSB = sb === -1 && m < 9 ? POSITION_NAMES[m + 1].filter((x) => x !== 'SB') : null;
+  if (noSB) {
+    [...seated.slice(1), seated[0]].forEach((seat, k) => (out[seat] = noSB[k]));
     return out;
   }
   // action order preflop: seated[2..m-1], then seated[0] (SB), seated[1] (BB)

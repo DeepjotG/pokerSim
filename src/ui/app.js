@@ -93,6 +93,7 @@ function controllerSettings() {
     hideBotTypes: !!s.hideBotTypes,
     retryNewRunout: s.retryNewRunout !== false,
     spectateAdvice: controllerReady ? !!(controller.spectating && overlayIsOpen()) : false,
+    units: s.units, // amounts in the controller's toasts (rebuys)
   };
 }
 let controllerReady = false;

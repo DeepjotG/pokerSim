@@ -31,6 +31,7 @@ import { Session, payoutsFor } from '../game/session.js';
 import { RNG, randomSeed } from '../core/rng.js';
 import { classifyHand } from '../strategy/handinfo.js';
 import { createBot, advise, gradeDecision } from './bridge.js';
+import { fmtAmt } from './format.js';
 
 /**
  * Base delay (ms) between bot actions per speed setting; street/runout animations scale with it.
@@ -55,6 +56,7 @@ export const DEFAULT_CONTROLLER_SETTINGS = {
   spectateAdvice: false, // spectator mode: compute coach advice for each bot decision (overlay open)
   hideBotTypes: false, // Mystery mode: tableState carries no bot id/style/tier/state (names come from the lobby)
   retryNewRunout: true, // undo reshuffles the undealt cards (a take-back cannot be used to peek at the run-out)
+  units: 'bb', // 'bb' | 'chips': how amounts in toasts are written (the app's units setting)
 };
 
 const GRADE_ORDER = ['best', 'in-mix', 'fine', 'inaccuracy', 'mistake', 'blunder'];
@@ -205,7 +207,10 @@ export class Controller {
     }
     this.emit('hand', { number: s.hand.number, state: this.tableState() });
     const rebuys = s.hand.events.filter((e) => e.type === 'rebuy');
-    for (const e of rebuys) this.emit('toast', { kind: 'info', text: `${s.game.players[e.player].name} rebuys for ${e.amount}` });
+    for (const e of rebuys) {
+      const who = e.player === s.hero ? 'You rebuy' : `${s.game.players[e.player].name} rebuys`;
+      this.emit('toast', { kind: 'info', text: `${who} for ${fmtAmt(e.amount, { bb: s.game.bigBlind, units: this.settings.units })}` });
+    }
     this._flush();
     this._step(this._dur(500));
     return true;
@@ -330,7 +335,7 @@ export class Controller {
     // eliminations (tournament)
     for (const p of s.places.filter((x) => x.hand === num && x.place > 1)) {
       const name = s.game.players[p.seat].name;
-      this.emit('toast', { kind: p.seat === s.hero ? 'bad' : 'info', text: `${name} finished ${ordinal(p.place)}` });
+      this.emit('toast', { kind: p.seat === s.hero ? 'bad' : 'info', text: `${name} finished ${p.tied > 1 ? 'tied for ' : ''}${ordinal(p.place)}` });
     }
     if (s.over) {
       const standings = s.standings();
@@ -466,7 +471,7 @@ export class Controller {
   _ctxFor(seat) {
     const s = this.session;
     return {
-      tracker: s.tracker,
+      tracker: s.trackerView, // read-only, like the bots'
       history: s.publicHistory, // the coach plays fair too: no hidden cards from past hands
       level: s.levelInfo,
       mode: this.settings.coachMode,
@@ -620,6 +625,7 @@ export class Controller {
         stack: p.stack,
         bet: p.bet,
         contributed: p.contributed,
+        dead: p.dead || 0, // part of `contributed` that is dead money (a big-blind ante: main pot, sets no side-pot level)
         inHand: !!(h && p.inHand),
         folded: !!(h && p.folded),
         allIn: !!(h && p.allIn),
