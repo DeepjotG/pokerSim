@@ -233,7 +233,7 @@ test('rangeSummary compresses runs of pairs and kickers', () => {
 
 // ------------------------------------------------------------------ overlay.js
 
-test('TAB_IDS follows the design order (Shift+1..6)', () => {
+test('TAB_IDS is in the order of the Shift+1..6 keys', () => {
   assert.deepEqual(TAB_IDS, ['spot', 'ranges', 'players', 'review', 'session', 'tournament']);
 });
 

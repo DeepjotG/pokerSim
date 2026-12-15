@@ -1,4 +1,4 @@
-// Dev harness for the lobby (dev/lobby.html): mounts it like app.js will, and on Sit down / Quick play shows the
+// Dev harness for the lobby (dev/lobby.html): mounts it like app.js does, and on Sit down / Quick play shows the
 // produced game as JSON in <pre id="started">, after checking it: a Session is built with the bridge's bot factory
 // and a few hands are dealt and played to the end (the human seat checks or calls small bets, else folds).
 // window.lobbyHarness exposes the pieces to scripts/ui-lobby-check.js.

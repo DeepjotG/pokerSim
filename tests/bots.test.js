@@ -193,8 +193,8 @@ const fakeTable = (over = {}) => ({ mode: 'cash', hero: -1, tracker: null, stack
 test('catalogue: every bot is complete, honest and grouped', () => {
   const required = ['gto', 'nash', 'shark', 'tag', 'lag', 'abc', 'nit', 'station', 'fish', 'whale', 'maniac', 'random', 'callbot', 'raisebot', 'jambot', 'checkfold', 'tilter', 'adaptive'];
   for (const id of required) assert.ok(getBot(id), `missing ${id}`);
-  const addenda = ['icm-pro', 'bubble-bully', 'chip-gambler', 'desperado', 'limp-shover', 'leak-turn-overfold', 'leak-no-3bet-bluff', 'leak-bb-overfold', 'leak-river-passive', 'leak-calls-3bets-oop', 'hero-bully', 'table-captain', 'big-opener'];
-  for (const id of addenda) assert.ok(getBot(id), `missing ${id}`);
+  const later = ['icm-pro', 'bubble-bully', 'chip-gambler', 'desperado', 'limp-shover', 'leak-turn-overfold', 'leak-no-3bet-bluff', 'leak-bb-overfold', 'leak-river-passive', 'leak-calls-3bets-oop', 'hero-bully', 'table-captain', 'big-opener'];
+  for (const id of later) assert.ok(getBot(id), `missing ${id}`);
   assert.ok(BOTS.length >= 46, `${BOTS.length} bots`);
   assert.equal(new Set(IDS).size, IDS.length, 'duplicate ids');
   const tiers = new Set(['optimal', 'strong', 'dynamic', 'medium', 'weak', 'gimmick']);
@@ -221,7 +221,7 @@ test('catalogue: every bot is complete, honest and grouped', () => {
   for (const p of TABLE_PRESETS) for (const id of p.bots) assert.ok(getBot(id), `preset ${p.id}: ${id}`);
   const live = TABLE_PRESETS.find((p) => p.id === 'live-low').bots;
   for (const id of ['limper', 'fish', 'station', 'big-opener', 'whale', 'abc']) assert.ok(live.includes(id), `live-low has ${id}`);
-  // every catalogue change against the bots design is documented with a reason
+  // every catalogue change against the first draft is documented with a reason
   assert.ok(CATALOGUE_NOTES.length > 0);
   for (const n of CATALOGUE_NOTES) {
     assert.ok(Array.isArray(n.ids) && n.ids.length && typeof n.change === 'string' && n.change && typeof n.why === 'string' && n.why, 'note shape');
@@ -1010,9 +1010,9 @@ test('determinism: advisor-driven bots replay identically in a later session of 
 
 // ------------------------------------------------------------------------------------------- measured fingerprints
 
-// Pass rule of bots-design.md (scripts/sim-bots.js checkFingerprint): the 95% interval of every proportion (Wilson)
+// Pass rule (scripts/sim-bots.js checkFingerprint): the 95% interval of every proportion (Wilson)
 // and extra must intersect the catalogue range. AF must lie inside its range widened by its hand-level SE: one SE in
-// the design (5000-hand samples, kept by `calibrate-bots.js --verify`), 1.96 SE here, where each bot plays 1500 hands.
+// the calibration (5000-hand samples, kept by `calibrate-bots.js --verify`), 1.96 SE here, where each bot plays 1500 hands.
 test('fingerprints: every parametric and special bot lands in its catalogue ranges on the STT', async () => {
   const M = await measuredFingerprints();
   const out = [];
@@ -1050,7 +1050,7 @@ test('fingerprints: style orderings hold', async () => {
   // significantly less aggressive than TAG
   const zAf = (M.lag.af - M.tag.af) / Math.hypot(M.lag.afSE, M.tag.afSE);
   assert.ok(zAf > -1.96, `af: lag (${M.lag.af.toFixed(2)}) not below tag (${M.tag.af.toFixed(2)}) beyond sampling error (z ${zAf.toFixed(2)})`);
-  // bots-design.md also asked for TAG > weak-tight here; on the STT a passive player reaches showdown whenever the
+  // The first draft also asked for TAG > weak-tight here; on the STT a passive player reaches showdown whenever the
   // field checks behind, so weak-tight's WTSD is not below the TAG's (see CATALOGUE_NOTES) - its fold-to-bet is high
   order('wtsd', ['callbot', 'station', 'fish', 'tag']);
   assert.ok(M.random.vpip > 50 && M.random.pfr > 25, 'random plays most hands');

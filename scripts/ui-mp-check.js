@@ -28,7 +28,7 @@ let chromium;
 try {
   ({ chromium } = createRequire(import.meta.url)('playwright'));
 } catch {
-  console.error('ui-mp-check: Playwright is not installed.');
+  console.error('ui-mp-check: Playwright is not installed (npm i -D playwright && npx playwright install chromium).');
   process.exit(2);
 }
 

@@ -1,4 +1,4 @@
-// Jam/fold extensions (gto-design.md "tests 3. JAM/FOLD EXTENSIONS"): the generalized
+// Jam/fold extensions: the generalized
 // two-player game reproduces pushfold.js, the multiway first-in approximation matches the
 // reference widths, and the facing-a-jam best response matches the worked example.
 import { test } from 'node:test';
@@ -151,7 +151,7 @@ test('huPushFold exposes the exact chart and gains in vector form', () => {
   assert.equal(h.call[ix('A2o')], ref.call.A2o);
   near(h.jamEV[ix('AA')], ref.pushGain.AA, 1e-12, 'AA gain');
   near(h.callEV[ix('A2o')], ref.callGain.A2o, 1e-12, 'A2o call gain');
-  // robust 10bb anchors (gto-design tests 2)
+  // robust 10bb anchors
   for (const l of ['AA', '22', 'A2o', 'K2s', 'K2o', '96s', '54s']) assert.ok(h.jam[ix(l)] > 0.99, `${l} jams`);
   for (const l of ['72o', '32o', 'Q5o']) assert.ok(h.jam[ix(l)] < 0.01, `${l} folds`);
 });
@@ -161,18 +161,20 @@ test('runtime first-in solves are fast and cached', () => {
   const times = [];
   for (const [n, p, S] of [[6, 0, 11], [6, 1, 11], [6, 2, 11], [6, 3, 11], [9, 0, 7], [9, 1, 7], [8, 2, 14]]) {
     const t = performance.now();
+    const c0 = process.cpuUsage();
     const r = solveFirstIn(null, { nDealt: n, seatIdx: p, stacks: S });
-    times.push(performance.now() - t);
+    const cpu = process.cpuUsage(c0);
+    times.push(Math.min(performance.now() - t, (cpu.user + cpu.system) / 1000)); // CPU time: no wait for a core
     assert.ok(r.iterations <= RUNTIME_ITERATIONS);
     assert.ok(r.exploitability < RUNTIME_TARGET || r.iterations === RUNTIME_ITERATIONS);
   }
   const mean = times.reduce((a, x) => a + x, 0) / times.length;
-  // < 60 ms per solve on a quiet machine; generous bounds keep the test stable under load
   assert.ok(mean < 60, `mean ${mean.toFixed(1)} ms`);
   assert.ok(Math.max(...times) < 250, `max ${Math.max(...times).toFixed(1)} ms`);
-  const t = performance.now();
-  solveFirstIn(null, { nDealt: 6, seatIdx: 0, stacks: 11 });
-  assert.ok(performance.now() - t < 2, 'cache hit');
+  // a cache hit hands back the stored arrays (and the stored solve time): no clock needed to tell it from a new solve
+  const again = { nDealt: 6, seatIdx: 0, stacks: 11 };
+  const [h1, h2] = [solveFirstIn(null, again), solveFirstIn(null, again)];
+  assert.ok(h1.jam === h2.jam && h1.jamEV === h2.jamEV && h1.ms === h2.ms, 'cache hit');
   // stacks snap to the 0.5bb grid: 11.1bb reuses the 11bb solve
   assert.equal(solveFirstIn(null, { nDealt: 6, seatIdx: 0, stacks: 11.1 }).jamPct, solveFirstIn(null, { nDealt: 6, seatIdx: 0, stacks: 11 }).jamPct);
 });

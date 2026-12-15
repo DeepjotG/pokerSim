@@ -1,5 +1,5 @@
 // Range model: preflop chart likelihoods, postflop polar/merged updates, robustness, shrinkage, showdown learning.
-// S1's preflop functions are INJECTED; these tests use small fakes built from the published chart strings.
+// preflop.js's functions are INJECTED; these tests use small fakes built from the published chart strings.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parseCards } from '../src/core/cards.js';
@@ -8,7 +8,7 @@ import { N_COMBOS, COMBO_A, COMBO_B, comboIndex, ess } from '../src/strategy/com
 import { RangeTracker, shrink, posterior, temperedUpdate, sizeClass, valueShareFor, PRIORS, priorFor } from '../src/strategy/rangemodel.js';
 import { baselineMean, dealtCount, PREFLOP_KEYS } from '../src/strategy/baselines.js';
 
-// ---------------------------------------------------------------- fakes for S1's spotFromHistory / classStrategy
+// ---------------------------------------------------------------- fakes for preflop.js's spotFromHistory / classStrategy
 
 const CHART = {
   CO: { core: parseRange('22+, A2s+, K5s+, Q8s+, J8s+, T8s+, 97s+, 86s+, 75s+, 64s+, 54s, A8o+, KTo+, QTo+, JTo'), mix: parseRange('K4s-K2s, Q7s-Q6s, J7s, T7s, 53s, A7o, A5o, K9o') },
@@ -121,7 +121,7 @@ test('a CO open gives chart weights 1 / 0.5 / 0.02 (total 374 + 34 + 0.02 x 884 
   assert.ok(Math.abs(r[idx('7c2d')] - 0.02) < 1e-6);
   // players who have not acted keep the uniform prior
   assert.equal(total(rt.range(0)), 1326);
-  // S1's vector-shaped strategy ({ fold, call, raise, allin: Float64Array(169) }) gives the same range
+  // preflop.js's vector-shaped strategy ({ fold, call, raise, allin: Float64Array(169) }) gives the same range
   const toVector = (s) => {
     const out = { fold: new Float64Array(169), call: new Float64Array(169), raise: new Float64Array(169), allin: new Float64Array(169) };
     ALL_CLASSES.forEach((l, i) => {
@@ -245,7 +245,7 @@ test('shrinkage toward population priors', () => {
 });
 
 test('format-aware preflop priors: 6-max = design defaults, heads-up = heads-up baseline, postflop unchanged', () => {
-  // the 6-max row is the design's defaults (fourBet: the measured 0.04 instead of 0.25)
+  // the 6-max row is the first defaults (fourBet: the measured 0.04 instead of 0.25)
   for (const k of PREFLOP_KEYS) assert.equal(baselineMean(k, 6), PRIORS[k][0], `6-max ${k}`);
   assert.equal(PRIORS.fourBet[0], 0.04);
   assert.deepEqual(priorFor('vpip'), PRIORS.vpip, 'default table size is 6-max');

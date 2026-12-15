@@ -4,8 +4,11 @@
 //     node scripts/sim-bots.js 3000 tag,station,maniac,nit,lag,fish     one table, every seat's HUD stats + win rate
 //     node scripts/sim-bots.js 2000 all                                 every catalogue bot, 3 at a time vs a fixed field
 //     node scripts/sim-bots.js 4000 stt:fish                            the bot's fingerprint on the standard test table
+//     node scripts/sim-bots.js 5000 vs:gto:station,fish,maniac          one bot's win rate against each opponent type:
+//                                                                       heads-up, and 6-max against five of them
 //
-// Win rates printed here are the only win-rate checks of the project (opt-in; never unit tests).
+// Win rates printed here are the only win-rate checks of the project (opt-in; never unit tests). Every win rate comes
+// with its 95% interval (1.96 standard errors of the per-hand result).
 //
 // STANDARD TEST TABLE (STT), used by scripts/calibrate-bots.js and tests/bots.test.js:
 //   6-max cash, blinds 1/2, 100bb stacks restored every hand (resetStacks), the bot in seat 0 and a MIXED field of
@@ -23,7 +26,7 @@
 //   Every stat also gets an uncertainty (`ci`, `n`): the Wilson 95% interval for proportions, mean +- 1.96 SE for
 //   meanBetPot, a Fisher-z interval for sizeStrengthCorr, the Wilson bounds' ratio for rfiUtgBtnRatio, and for AF
 //   (a ratio of per-hand counts) AF +- one hand-level standard error (the linearised, bootstrap-equivalent SE of a
-//   ratio estimator). checkFingerprint applies bots-design.md's pass rule: the interval must intersect the
+//   ratio estimator). checkFingerprint applies the pass rule: the interval must intersect the
 //   catalogue range (so AF must lie inside its range widened by one SE).
 
 import { pathToFileURL } from 'node:url';
@@ -141,9 +144,12 @@ export function runSTT(bot, o = {}) {
         continue;
       }
       const v = s.game.viewFor(0);
+      // min(wall clock, process CPU time): the CPU time leaves out the wait for a core on a busy machine
       const ta = performance.now();
+      const ca = process.cpuUsage();
       const rec = s.botAct();
-      log.times.push(performance.now() - ta);
+      const cpu = process.cpuUsage(ca);
+      log.times.push(Math.min(performance.now() - ta, (cpu.user + cpu.system) / 1000));
       const ev = rec.event;
       if (!ev) continue;
       if (v.street === 'preflop') {
@@ -212,7 +218,7 @@ export function runSTT(bot, o = {}) {
     decisions: times.length,
     state: bot0 ? bot0.state : null,
   };
-  // sample sizes and 95% intervals (AF: +- 1 SE, the design's pass rule)
+  // sample sizes and 95% intervals (AF: +- 1 SE, the pass rule)
   const PROPS = ['vpip', 'pfr', 'wtsd', 'threeBet', 'foldTo3Bet', 'cbet', 'foldToCbet', 'checkRaise', 'donk', 'ftb', 'rfi', 'limp', 'steal', 'foldToSteal'];
   out.n = {};
   out.ci = {};
@@ -292,7 +298,7 @@ export const FP_KEYS = ['vpip', 'pfr', 'af', 'wtsd', 'threeBet', 'foldTo3Bet', '
 
 /**
  * Compare a measurement with a bot's catalogue fingerprint: [{ key, value, range, ci, ok }].
- * Pass rule (bots-design.md testingPlan): a stat passes when its interval (m.ci: 95% for proportions and the other
+ * Pass rule: a stat passes when its interval (m.ci: 95% for proportions and the other
  * extras, +- one hand-level SE for AF) intersects the catalogue range. A measurement without an interval for a key
  * needs its point value inside the range. An infeasible range is fixed in the catalogue, never by widening this rule.
  * @param {object} [o]
@@ -326,12 +332,27 @@ function runTable(ids, label, hands, seed) {
   }
   const ms = performance.now() - t0;
   console.log(`\n${label}: ${hands} hands, ${(ms / hands).toFixed(1)} ms/hand`);
-  console.log('bot'.padEnd(22), 'VPIP PFR  3B   AF   WTSD CBet FtCB Limp  bb/100');
+  console.log('bot'.padEnd(22), 'VPIP PFR  3B   AF   WTSD CBet FtCB Limp  bb/100 (95% interval)');
   ids.forEach((id, i) => {
     const t = s.tracker.tendencies(i);
     const w = s.tracker.winrate(i);
-    console.log(`${id}#${i}`.padEnd(22), pct(t.vpip), pct(t.pfr), pct(t.threeBet), fmt(t.af, 1).padStart(4), pct(t.wtsd), pct(t.cbet), pct(t.foldToCbet), pct(t.limp), w.bb100.toFixed(1).padStart(7));
+    console.log(`${id}#${i}`.padEnd(22), pct(t.vpip), pct(t.pfr), pct(t.threeBet), fmt(t.af, 1).padStart(4), pct(t.wtsd), pct(t.cbet), pct(t.foldToCbet), pct(t.limp), w.bb100.toFixed(1).padStart(7), `± ${(1.96 * w.se100).toFixed(1)}`);
   });
+}
+
+/**
+ * Win rate of `hero` (seat 0) against `players - 1` copies of `opp`: 1/2 blinds, 100 bb restored every hand, so
+ * every hand is the same game. Returns { bb100, half } with half = 1.96 standard errors (the 95% interval).
+ */
+export function runVersus(hero, opp, players, hands, seed) {
+  const seats = [{ name: hero, botId: hero }, ...Array.from({ length: players - 1 }, (_, i) => ({ name: `${opp}#${i + 1}`, botId: opp }))];
+  const s = new Session({ mode: 'cash', seats, smallBlind: 1, bigBlind: 2, startingStack: 200, seed, resetStacks: true }, { botFactory: createBot });
+  for (let h = 0; h < hands; h++) {
+    s.startHand();
+    s.runBots();
+  }
+  const w = s.tracker.winrate(0);
+  return { bb100: w.bb100, half: 1.96 * w.se100, hands: w.hands };
 }
 
 function main() {
@@ -349,6 +370,20 @@ function main() {
         console.log(`  ${c.key.padEnd(18)} ${fmt(c.value, d).padStart(7)} ${ci.padEnd(16)} [${c.range.join(', ')}] ${c.ok ? 'ok' : 'OUT'}`);
       }
     }
+    return;
+  }
+  if (arg.startsWith('vs:')) {
+    const [, hero, list] = arg.split(':');
+    const opps = String(list || '').split(',').filter(Boolean);
+    if (!getBot(hero) || !opps.length || opps.some((id) => !getBot(id))) {
+      console.error('usage: node scripts/sim-bots.js <hands> vs:<bot>:<opponent>,<opponent>,... [seed]');
+      process.exitCode = 1;
+      return;
+    }
+    const show = (r) => `${r.bb100 >= 0 ? '+' : ''}${r.bb100.toFixed(0)} ± ${r.half.toFixed(0)}`.padStart(12);
+    console.log(`\n${hero}: bb/100 ± 95% interval over ${hands} hands per cell (100 bb, seed ${seed})`);
+    console.log('opponent'.padEnd(18), 'heads-up'.padStart(12), '6-max vs 5'.padStart(12));
+    for (const opp of opps) console.log(opp.padEnd(18), show(runVersus(hero, opp, 2, hands, seed)), show(runVersus(hero, opp, 6, hands, seed)));
     return;
   }
   if (arg === 'all') {

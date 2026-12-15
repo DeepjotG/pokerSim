@@ -2,7 +2,7 @@
 // PUBLIC actions only (nobody peeks at hidden cards). This is a heuristic Bayesian model (approx.), not a solver.
 //
 // Two views per player, updated in parallel:
-//   'baseline'  assumes the player follows our near-GTO (approx.) strategy: S1's preflop charts (injected
+//   'baseline'  assumes the player follows our near-GTO (approx.) strategy: preflop.js's preflop charts (injected
 //               preflopStrategy) and the RAEH postflop policy's frequencies. Used by the Optimal bot and the
 //               balanced coach.
 //   'read'      shaped by the player's observed statistics (injected stats(seat) = Tracker.tendencies(seat), shrunk
@@ -45,11 +45,11 @@
 //   35% of the pre-action range (by e) with draw equity d < 0.15 counts as a bluff (per street and size class); a call
 //   from the bottom 30% counts as a light call. The river bluff share feeds the read view's value share.
 //
-// Interface (see SPEC-STRATEGY.md):
+// Interface:
 //   new RangeTracker({ preflopStrategy, spotFromHistory, stats?, showdownStore?, runouts?, prune? })
-//     preflopStrategy(spot) -> { [classLabel]: { fold, call, raise, allin } }   (S1's classStrategy, INJECTED;
-//       S1's vector form { fold, call, raise, allin: Float64Array(169) in ALL_CLASSES order } is accepted too)
-//     spotFromHistory({ events, positions, players, bigBlind, ante, seat, upto }) -> Spot   (S1, INJECTED)
+//     preflopStrategy(spot) -> { [classLabel]: { fold, call, raise, allin } }   (preflop.js's classStrategy, INJECTED;
+//       preflop.js's vector form { fold, call, raise, allin: Float64Array(169) in ALL_CLASSES order } is accepted too)
+//     spotFromHistory({ events, positions, players, bigBlind, ante, seat, upto }) -> Spot   (preflop.js, INJECTED)
 //     stats(seat) -> Tracker.tendencies(seat)   optional; without it 'read' === 'baseline'
 //     showdownStore   optional object that keeps the showdown counters across RangeTracker instances
 //   update(view)                    incremental: processes view.events not seen yet; a new view.handId resets
@@ -76,7 +76,7 @@ import { baselineMean } from './baselines.js';
  * These are the 6-max means. The preflop stats have format-aware means (priorFor / baselines.js); n0 always comes
  * from here. The tracker pools first-in raises over all positions, so 'rfi' uses a pooled prior (0.30, between the
  * design's EP .18 and LP .40, which are kept as rfiEP / rfiLP for reference).
- * fourBet is 0.04, not the design's 0.25: that is the baseline's own measured 4-bet frequency (see baselines.js).
+ * fourBet is 0.04, not the first draft's 0.25: that is the baseline's own measured 4-bet frequency (see baselines.js).
  */
 export const PRIORS = {
   vpip: [0.24, 25],
@@ -204,7 +204,7 @@ export function bandLikelihood(freq, width, offset = 0) {
 /**
  * In-place tempered Bayesian update w <- w * L^gamma over the combos with mask[k] (all if mask is null).
  * gamma = 1 unless the effective sample size would fall below essFloor; then the largest gamma that keeps
- * ESS >= essFloor (bisection; the design's gamma = 0.6 is used when that already suffices), or 0.6 when the range
+ * ESS >= essFloor (bisection; gamma = 0.6 is used when that already suffices), or 0.6 when the range
  * was already thinner than the floor. Updates that would leave < 1e-6 of the mass are skipped (collapse guard).
  * Returns { gamma, ess, collapsed }.
  */
@@ -248,7 +248,7 @@ export function temperedUpdate(range, L, { mask = null, essFloor = MODEL.essFloo
   return { gamma, ess: after.ess, collapsed: false };
 }
 
-// ---------------------------------------------------------------- crude fallbacks (no injected S1 functions)
+// ---------------------------------------------------------------- crude fallbacks (no injected preflop.js functions)
 
 function basicSpot({ events, positions, seat, upto }) {
   let raises = 0;
@@ -360,7 +360,7 @@ const emptyCounters = () => ({ bets: 0, bluffs: 0, riverBets: 0, riverBluffs: 0,
 // ---------------------------------------------------------------- the tracker
 
 /**
- * Frequency of `key` ('fold'|'call'|'raise'|'allin') for class index c, from either strategy shape S1 exports:
+ * Frequency of `key` ('fold'|'call'|'raise'|'allin') for class index c, from either strategy shape preflop.js exports:
  * classStrategy's { [label]: { fold, call, raise, allin } } or preflopStrategy's { fold, call, raise, allin:
  * Float64Array(169) } (ALL_CLASSES order). Missing values read as 0.
  */
@@ -528,7 +528,7 @@ export class RangeTracker {
 
   /**
    * Erratic = very loose or hyper-aggressive over >= 20 hands (Random / Maniac style): noisier read view.
-   * The thresholds sit as far above the table size's baseline as the design's 6-max 0.60 VPIP / 0.40 PFR do
+   * The thresholds sit as far above the table size's baseline as the 6-max 0.60 VPIP / 0.40 PFR do
    * (+0.36 / +0.21, capped at 0.92 / 0.85), so a normal heads-up player (VPIP 0.72) is not erratic.
    */
   _erratic(seat) {

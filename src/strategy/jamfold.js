@@ -400,7 +400,7 @@ export function solveJamGame({ jamPrior = null, pot, jamCost, callers = [], eq =
 }
 
 /**
- * Two-player jam/fold subgame (design signature). Either give explicit pot / jamCost /
+ * Two-player jam/fold subgame. Either give explicit pot / jamCost /
  * callCost, or the symmetric shorthand A (chips each side still adds) and dead (pot now).
  * @returns solveJamGame result plus { call, callPct, callEVs }
  */

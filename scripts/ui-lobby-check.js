@@ -3,16 +3,23 @@
 // Checks: every mode produces a valid Session (built and dealt by the harness), picker search / filters / tabs /
 // assign / random / Esc, the bot builder saves a bot that appears under 'My bots' and is seated with its params,
 // Quick play (first run and last setup), Mystery, assists, seed; no console errors, no horizontal overflow, no
-// 'undefined' / 'NaN' / 'null' on screen, 44 px touch targets on the phone. Screenshots: $SHOTS (default below).
-// Usage: node scripts/ui-lobby-check.js
+// 'undefined' / 'NaN' / 'null' on screen, 44 px touch targets on the phone.
+// Usage: node scripts/ui-lobby-check.js            (SHOTS=<dir> saves lobby-*.png screenshots there)
 import { createRequire } from 'node:module';
 import { mkdirSync } from 'node:fs';
 import { startServer } from './serve.js';
 
-const { chromium } = createRequire(import.meta.url)('playwright');
+let chromium;
+try {
+  // require() honours NODE_PATH / global installs, which ESM import does not
+  ({ chromium } = createRequire(import.meta.url)('playwright'));
+} catch {
+  console.error('ui-lobby-check: Playwright is not installed (npm i -D playwright && npx playwright install chromium).');
+  process.exit(2);
+}
 const PORT = Number(process.env.PORT) || 8102;
-const SHOTS = process.env.SHOTS || 'screenshots';
-mkdirSync(SHOTS, { recursive: true });
+const SHOTS = process.env.SHOTS || '';
+if (SHOTS) mkdirSync(SHOTS, { recursive: true });
 
 const DESKTOP = { width: 1440, height: 900 };
 const PHONE = { width: 390, height: 844 };
@@ -22,7 +29,7 @@ const shots = [];
 const server = await startServer(PORT);
 const browser = await chromium.launch();
 
-async function newPage({ viewport, theme = 'dark', catalog = 'stub', reducedMotion = 'no-preference' }) {
+async function newPage({ viewport, theme = 'dark', reducedMotion = 'no-preference' }) {
   const phone = viewport.width < 600;
   const context = await browser.newContext({ viewport, deviceScaleFactor: 1, isMobile: phone, hasTouch: phone, colorScheme: theme, reducedMotion });
   const page = await context.newPage();
@@ -72,8 +79,9 @@ function assert(cond, msg) {
 }
 
 async function shot(page, name, opts = {}) {
-  const path = `${SHOTS}/lobby-${name}.png`;
   await page.waitForTimeout(220); // let drawer / sheet animations finish
+  if (!SHOTS) return;
+  const path = `${SHOTS}/lobby-${name}.png`;
   await page.screenshot({ path, ...opts });
   shots.push(path);
 }
@@ -181,7 +189,7 @@ async function modeMatrix(page, tag) {
 
 // ---------------------------------------------------------------- run
 
-// A. desktop, dark, stub catalogue: the main flows
+// A. desktop, dark: the main flows
 {
   const page = await newPage({ viewport: DESKTOP, theme: 'dark' });
   await check('desktop dark: loads clean', async () => {
@@ -487,9 +495,9 @@ async function modeMatrix(page, tag) {
   await page.context().close();
 }
 
-// B. phone, light, full-size catalogue: layout, touch targets, flows
+// B. phone, light: layout, touch targets, flows
 {
-  const page = await newPage({ viewport: PHONE, theme: 'light', catalog: 'full' });
+  const page = await newPage({ viewport: PHONE, theme: 'light' });
   await check('phone light full: loads clean, sticky Sit down bar, 44 px targets', async () => {
     const n = await page.evaluate(() => window.lobbyHarness.BOTS.length);
     assert(n >= 40, `full catalogue loaded (${n} bots)`);
@@ -571,12 +579,12 @@ async function modeMatrix(page, tag) {
   await page.context().close();
 }
 
-// C. the other theme / catalogue combinations: load, layout, screenshots
+// C. the other theme and size combinations (one with reduced motion): load, layout, screenshots
 for (const cfg of [
-  { viewport: DESKTOP, theme: 'light', catalog: 'stub', name: 'desktop-light' },
-  { viewport: DESKTOP, theme: 'dark', catalog: 'full', name: 'desktop-dark-full' },
-  { viewport: PHONE, theme: 'dark', catalog: 'stub', name: 'phone-dark' },
-  { viewport: PHONE, theme: 'dark', catalog: 'full', name: 'phone-dark-full', reducedMotion: 'reduce' },
+  { viewport: DESKTOP, theme: 'light', name: 'desktop-light' },
+  { viewport: DESKTOP, theme: 'dark', name: 'desktop-dark-full' },
+  { viewport: PHONE, theme: 'dark', name: 'phone-dark' },
+  { viewport: PHONE, theme: 'dark', name: 'phone-dark-full', reducedMotion: 'reduce' },
 ]) {
   const page = await newPage(cfg);
   await check(`${cfg.name}: loads clean, every size renders, picker opens`, async () => {
@@ -651,5 +659,5 @@ server.close();
 
 const failed = results.filter((r) => !r.ok);
 for (const r of results) console.log(`${r.ok ? 'PASS' : 'FAIL'}  ${r.name}  (${r.ms} ms)${r.ok ? '' : `\n      ${r.error.replace(/\n/g, '\n      ')}`}`);
-console.log(`\n${results.length - failed.length}/${results.length} checks passed; ${shots.length} screenshots in ${SHOTS}`);
+console.log(`\n${results.length - failed.length}/${results.length} checks passed${SHOTS ? `; ${shots.length} screenshots in ${SHOTS}` : ''}`);
 process.exit(failed.length ? 1 : 0);

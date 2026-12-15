@@ -3,7 +3,7 @@
 //
 //   node scripts/calibrate-bots.js [--hands 8000] [--iters 8] [--jobs 4] [--only id,id] [--seed 1] [--no-jam]
 //        [--verify]            only measure every bot with its current calibration (no fitting, no writing) and
-//                              apply the design's pass rule (scripts/sim-bots.js checkFingerprint: 95% intervals,
+//                              apply the pass rule (scripts/sim-bots.js checkFingerprint: 95% intervals,
 //                              AF within its range +- one SE), on seed + 1000 so it is not the fitting sample
 //        [--advisor]           also measure the advisor-driven bots (gto, nash, shark, leaks, adaptive)
 //        [--fresh]             restart the postflop knobs (b, a, c) from neutral instead of the previous fit

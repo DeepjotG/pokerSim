@@ -1,8 +1,8 @@
 // Format-aware baseline frequencies of the preflop tendencies: the mu0 the range model's read view and the exploit
 // layer measure an opponent's deviations from.
 //
-// WHY. gto-design.md (BAYESIAN SHRINKAGE) centres every read-view prior "on the baseline frequency (mu0 measured from
-// Optimal self-play)". Its default numbers (rangemodel.js PRIORS) are 6-max values, but pooled preflop frequencies
+// WHY. Bayesian shrinkage centres every read-view prior on the baseline frequency (mu0, measured from the baseline
+// bot's self-play). The default numbers (rangemodel.js PRIORS) are 6-max values, but pooled preflop frequencies
 // depend strongly on the table size. Heads-up, the baseline opens 82% of its buttons and plays 72% of its hands. With
 // the 6-max means every heads-up opponent read as a maniac: an RFI of 0.82 against 0.30 widened the read opening range
 // 2.7x, VPIP - PFR of 0.25 against 0.05 widened the read flatting range 4.9x, and VPIP >= 0.6 flagged the player as
@@ -13,14 +13,14 @@
 // definitions (1200-3000 hands per size, 100bb cash). rfiEP / rfiLP are first-in raise rates outside / inside
 // CO, BTN, SB (preflop.js LATE). With 4 or fewer players there are no early seats, so rfiEP repeats the pooled rate.
 // Table sizes 7 and 8 interpolate linearly between the 6 and 9 rows.
-// The 6-max row keeps the design defaults, which match self-play within 0.01-0.05 (measured: vpip .237, pfr .182,
+// The 6-max row keeps the first defaults, which match self-play within 0.01-0.05 (measured: vpip .237, pfr .182,
 // rfi .285, rfiEP .204, rfiLP .400, steal .400, foldToSteal .653, threeBet .083, foldTo3Bet .557). The exception is
-// fourBet: the design's 0.25 is six times the baseline's 0.033-0.041 (the Tracker's 4-bet opportunities include every
+// fourBet: the first default of 0.25 is six times the baseline's 0.033-0.041 (the Tracker's 4-bet opportunities include every
 // player facing a 3-bet, cold 4-bets too), which read every 4-bettor as four times tighter than the charts.
 //
 // NOT HERE. Postflop stats keep the PRIORS defaults at every table size. They barely move with the table size
 // (self-play c-bet .49-.57, fold to c-bet .24-.32, fold to bet .39-.43, WTSD .35-.43, AFq .49-.51 from 2 to 9
-// players), but they do differ from the design's population defaults (fold to c-bet .42, WTSD .28, AFq .40). The
+// players), but they do differ from the population defaults (fold to c-bet .42, WTSD .28, AFq .40). The
 // exploit rules for sticky players and stations are tuned against those defaults, so they are left as they are.
 //
 // This module is pure data plus one lookup and imports nothing, so preflop.js, rangemodel.js and exploit.js can all
@@ -30,7 +30,7 @@
 export const PREFLOP_KEYS = Object.freeze(['vpip', 'pfr', 'rfi', 'rfiEP', 'rfiLP', 'limp', 'steal', 'foldToSteal', 'threeBet', 'foldTo3Bet', 'fourBet']);
 
 /**
- * Baseline means by number of players dealt in. limp keeps the design's 0.02 floor everywhere (the baseline never
+ * Baseline means by number of players dealt in. limp keeps a 0.02 floor everywhere (the baseline never
  * limps first in; the floor keeps a limper's read range from collapsing).
  */
 export const PREFLOP_BASELINE = Object.freeze({

@@ -1,4 +1,4 @@
-// Structural checks of the preflop charts (gto-design.md "tests 1. CHARTS"): every string
+// Structural checks of the preflop charts: every string
 // parses, exact combo counts and percentages, nesting, disjoint value/bluff sets, subset
 // relations between response charts, and the seat-name -> chart-key mapping.
 import { test } from 'node:test';
@@ -96,7 +96,7 @@ test('3-bet value and bluff sets are disjoint; BB 3-bets are inside the BB conti
   }
 });
 
-test('3-bet value / bluff / total widths match the design table', () => {
+test('3-bet value / bluff / total widths match the reference table', () => {
   // [value %, bluff %, total %] of all combos, mixes excluded
   const want = {
     IP_vs_EP: [2.6, 1.5, 4.1],

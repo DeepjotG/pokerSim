@@ -17,7 +17,7 @@
 //     indifference ratio (river: exactly s/(1+2s) of the bets); on the flop/turn the remainder of F is
 //     filled with the strongest medium hands (merged small bets, as solvers do on dry boards)
 //   * facing a bet: defend max(kappa * MDF, pot-odds share) of the range ranked by e*R(e) (+blockers/draws),
-//     value-raise hands that are ahead of the bettor's range that CONTINUES vs the raise (the design's thresholds
+//     value-raise hands that are ahead of the bettor's range that CONTINUES vs the raise (the first draft's thresholds
 //     0.62/0.66/0.70 vs the whole betting range raised top pair far too often: 25% raise vs a 33% c-bet), bluff-raise
 //     the best bluff scores, never fold e >= 0.85, never call e < 0.4 req
 //   * all-in commitment rules
@@ -49,7 +49,7 @@
 //                  realistic river ranges keep ~1000 combos and need ~150 ms (coach: solved in ~3/4 of HU rivers).
 //                  A solve that misses 1% pot exploitability in time falls back to the heuristic (cost: the budget).
 //   solver         'auto' (default) | 'off' | 'force' (always try, ignore the budget floor; still time-boxed).
-//   solverIterations  optional (added by S3 for the coach): a fixed CFR+ iteration cap for the heads-up river solver
+//   solverIterations  optional (added for the coach): a fixed CFR+ iteration cap for the heads-up river solver
 //                  with NO wall-clock time box and no combo cap, so the result is deterministic (same view -> same
 //                  advice). The solve still stops early below 1% pot exploitability, or once its 1/T projection
 //                  at the cap misses 1% (then the heuristic answers). Ignored when solver is 'off'.
@@ -98,7 +98,7 @@ import { solveRiverSpot } from './riversolver.js';
 
 // ---------------------------------------------------------------- constants
 
-/** Policy constants (documented in gto-design.md postflopPolicy). Exported for tests and the coach. */
+/** Policy constants. Exported for tests and the coach. */
 export const POLICY = {
   edgeEq: 0.025, // logistic edge for equity thresholds
   edgeBudget: 0.02, // logistic edge for budgets, share of range weight

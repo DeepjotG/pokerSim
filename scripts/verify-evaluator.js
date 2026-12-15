@@ -1,6 +1,6 @@
 // Proof of evaluator correctness: enumerate all C(52,7) = 133,784,560 seven-card
 // hands and compare category counts with the published frequencies.
-// Takes ~1 minute. Usage: npm run verify
+// Takes 15 to 60 seconds. Usage: npm run verify
 import { evaluate, HAND_NAMES } from '../src/core/evaluator.js';
 
 const EXPECTED = [23294460, 58627800, 31433400, 6461620, 6180020, 4047644, 3473184, 224848, 41584];

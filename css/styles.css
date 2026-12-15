@@ -81,7 +81,6 @@ body.four-color {
   --diamond: #1f63c9;
 }
 
-
 /* ============================================================ table + UI tokens (v2) */
 :root {
   --font: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
@@ -300,10 +299,6 @@ body.no-key-hints .act-key {
 .num {
   font-variant-numeric: tabular-nums;
 }
-.input-error {
-  color: var(--bad);
-  font-size: 12px;
-}
 
 /* generic buttons (dialogs, settings, overlay content) */
 .btn {
@@ -424,9 +419,6 @@ label {
   background: repeating-linear-gradient(45deg, var(--back-1) 0 4px, var(--back-2) 4px 8px);
   border: 2px solid var(--back-edge);
 }
-.cardtext {
-  white-space: nowrap;
-}
 .ct {
   display: inline-block;
   background: var(--card-bg);
@@ -460,31 +452,6 @@ label {
   font-weight: 650;
   font-variant-numeric: tabular-nums;
 }
-.tile-sub {
-  font-size: 11px;
-  color: var(--text-2);
-}
-.gauge {
-  position: relative;
-  height: 8px;
-  border-radius: 4px;
-  background: var(--surface-3);
-  overflow: visible;
-}
-.gauge-fill {
-  height: 100%;
-  border-radius: 4px;
-  background: var(--accent);
-}
-.gauge-marker {
-  position: absolute;
-  top: -3px;
-  width: 3px;
-  height: 14px;
-  background: var(--text);
-  transform: translateX(-50%);
-  border-radius: 1px;
-}
 .badge {
   display: inline-block;
   padding: 1px 8px;
@@ -502,28 +469,10 @@ label {
   background: var(--bad-bg);
   color: var(--bad);
 }
-.badge.meh {
-  background: var(--meh-bg);
-  color: var(--meh);
-}
 .kv {
   display: grid;
   gap: 2px;
   margin: 6px 0;
-}
-.kv-row {
-  display: flex;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 2px 0;
-  border-bottom: 1px dashed var(--border);
-}
-.kv-row .k {
-  color: var(--text-2);
-}
-.kv-row .v {
-  text-align: right;
-  font-variant-numeric: tabular-nums;
 }
 table {
   border-collapse: collapse;
@@ -603,19 +552,6 @@ th {
   stroke: var(--text-2);
   stroke-width: 1;
 }
-.chart .bar-label {
-  fill: var(--text);
-  font-size: 12px;
-}
-.chart .bar-value {
-  fill: var(--text-2);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-.chart .bar-marker {
-  stroke: var(--text);
-  stroke-width: 2;
-}
 .chart-legend {
   display: flex;
   flex-wrap: wrap;
@@ -679,47 +615,6 @@ th {
 }
 
 /* 13x13 range grid (mini heatmaps) */
-.range-grid {
-  display: grid;
-  grid-template-columns: repeat(13, 1fr);
-  gap: 2px;
-  user-select: none;
-}
-.rcell {
-  aspect-ratio: 1;
-  border-radius: 3px;
-  background: var(--surface-2);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  font-size: 10px;
-  line-height: 1.1;
-  min-width: 0;
-}
-.rcell .rl {
-  font-weight: 700;
-}
-.rcell .rc {
-  font-size: 9px;
-  color: var(--text-2);
-}
-.rcell.pair {
-  background: var(--surface-3);
-}
-.rcell.on {
-  background: var(--series-1);
-  color: #fff;
-}
-.heat .rcell {
-  background: color-mix(in srgb, var(--series-1) calc(var(--heat, 0) * 100%), var(--surface-2));
-}
-.heat .rcell.hot {
-  color: #fff;
-}
-.heat .rcell.sel {
-  outline: 2px solid var(--text);
-}
 
 /* ============================================================ app grid */
 .app {
@@ -1700,14 +1595,6 @@ body.no-pos-chips .s-pos {
 .s-hud:empty {
   display: none;
 }
-.seat-hud {
-  padding: 0.05em 0.5em;
-  border-radius: 6px;
-  background: rgba(8, 10, 12, 0.78);
-  color: #e9eaec;
-  font-variant-numeric: tabular-nums;
-  cursor: pointer;
-}
 
 /* seat states */
 .seat.to-act .s-plate {
@@ -2037,12 +1924,6 @@ body.large-cards .slot .pcard {
   font-size: 13px;
   box-shadow: var(--elev-2);
   white-space: nowrap;
-}
-.replay-banner .rb-step {
-  color: #c9ccd1;
-  font-weight: 500;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 .replay-banner .grade-chip {
   flex: 0 0 auto;
@@ -2566,9 +2447,6 @@ body.large-cards .slot .pcard {
   to {
     filter: brightness(1.18);
   }
-}
-.act.confirming {
-  filter: brightness(1.35);
 }
 
 /* pre-actions (waiting for your turn) */
@@ -3369,9 +3247,6 @@ body:not(.overlay-open) .overlay {
   }
   .phone-strip {
     display: flex;
-  }
-  .sizing.phone-hidden {
-    display: none !important;
   }
   /* armed sizing floats above the dock (the felt never moves) */
   .dock-upper {

@@ -5,7 +5,7 @@
 //                   { key, label, group, options: [{ value, label }], default, help } (choice). Defaults are the
 //                   ABC player's values. src/bots/policy.js reads exactly these keys.
 //   DEFAULTS        { key: default } for every PARAMS entry.
-//   BOTS            the catalogue (bots-design.md + the lead's addenda): { id, name, short (<= 10 chars), avatar
+//   BOTS            the catalogue: { id, name, short (<= 10 chars), avatar
 //                   (one emoji, decorative), tier, difficulty 1-5, style, summary, howToBeat, engine
 //                   ('policy' | 'advisor' | 'special'), special? (module name in src/bots/special.js), callRule?
 //                   ('price' | 'pairs': a hard calling rule, see policy.js), params (overrides of DEFAULTS),
@@ -17,9 +17,9 @@
 // FINGERPRINTS are MEASURED, not wished for: every range below was checked with scripts/calibrate-bots.js on the
 // standard test table (STT: 6-max, 100bb constant stacks, the bot in seat 0 vs ABC, ABC, TAG, fish and nit)
 // using the session Tracker's definitions (walks count as hands, so VPIP < 100% even for bots that always enter).
-// The parametric bots were fitted on 20000-hand samples and verified on other seeds with the design's pass rule
+// The parametric bots were fitted on 20000-hand samples and verified on other seeds with the pass rule of scripts/sim-bots.js
 // (95% Wilson intervals touch the range; AF within its range +- one standard error); the advisor-driven bots'
-// ranges come from their measured play. Where the bots design asked for a range the policy (or poker) cannot
+// ranges come from their measured play. Where the first draft asked for a range the policy (or poker) cannot
 // produce, the range was corrected here and the change is listed in CATALOGUE_NOTES. Fingerprints depend on the
 // field: a nit at a maniac table drifts. `baseline: true` marks dynamic bots whose ranges describe their resting
 // state (calm, neutral mood, no grudge, before mirroring): the STT measures them with their memory reset after every
@@ -444,7 +444,7 @@ export const BOTS = [
     summary: 'Its session result changes its style: it protects profits when up, chases losses when stuck, loosens on a heater and gets frustrated when card-dead.',
     howToBeat: 'Bluff it while it protects a profit; value-bet it thin while it is stuck or on a heater.',
     params: {},
-    fingerprint: fp([18, 24], [13, 19], [1.8, 3.0], [26, 34], { baseline: true }), // neutral mood = ABC (bots design)
+    fingerprint: fp([18, 24], [13, 19], [1.8, 3.0], [26, 34], { baseline: true }), // neutral mood = ABC
   },
   {
     id: 'hero-bully',
@@ -1127,19 +1127,20 @@ export function describeParams(params = {}, max = 6) {
 }
 
 /**
- * Catalogue changes against bots-design.md, kept for the report and the UI's "about" text: { ids, change, why }.
+ * Why some fingerprint ranges are what they are (changes against the first draft of the catalogue):
+ * { ids, change, why }. Read by tests/bots.test.js, which checks that every id still exists.
  * Ranges that proved infeasible on the STT were corrected here, never by widening the test's pass rule.
  */
 export const CATALOGUE_NOTES = [
   {
     ids: ['*'],
-    change: 'Fingerprints are measured on a mixed STT field (ABC, ABC, TAG, fish and nit with frozen calibration knobs) instead of five ABC bots. A stat passes when its 95% interval (Wilson for proportions) touches the range, and AF passes inside its range widened by one hand-level standard error (the design\'s pass rule). allInRaiseShare counts preflop raises only.',
-    why: 'The lead\'s addendum asks for a mixed field. Against five ABC bots every measured AF came out low; with a calling station in the field most pots are checked or called down. This field gives HUD-like AF / WTSD pairs.',
+    change: 'Fingerprints are measured on a mixed STT field (ABC, ABC, TAG, fish and nit with frozen calibration knobs) instead of five ABC bots. A stat passes when its 95% interval (Wilson for proportions) touches the range, and AF passes inside its range widened by one hand-level standard error (the pass rule). allInRaiseShare counts preflop raises only.',
+    why: 'A mixed field is closer to a real table. Against five ABC bots every measured AF came out low; with a calling station in the field most pots are checked or called down. This field gives HUD-like AF / WTSD pairs.',
   },
   {
     ids: ['gto', 'adaptive'],
     change: 'VPIP 22-28 -> 20-28, PFR 18-24 -> 15-23, AF 2.0-3.5 -> 1.0-2.2, WTSD 25-32 -> 33-48; 3-bet 4-8 and c-bet 45-68 instead of 7-11 and 50-70 heads-up. The Learner has nobody to study on the STT, so it plays as Solver-lite there.',
-    why: 'Set from measured advisor-driven play, as the addendum requires (5000 STT hands: VPIP 23.8, PFR 18.8, 3B 5.6, CB 56, AF 1.34, WTSD 40.9). The advisor calls more and bets less against this field than the design guessed.',
+    why: 'Set from measured advisor-driven play (5000 STT hands: VPIP 23.8, PFR 18.8, 3B 5.6, CB 56, AF 1.34, WTSD 40.9). The advisor calls more and bets less against this field than the first draft guessed.',
   },
   {
     ids: ['shark'],
@@ -1153,12 +1154,12 @@ export const CATALOGUE_NOTES = [
   },
   {
     ids: ['leak-turn-overfold', 'leak-no-3bet-bluff', 'leak-bb-overfold', 'leak-river-passive', 'leak-calls-3bets-oop'],
-    change: 'New bots (addendum): Solver-lite plus one leak each. Ranges are its measured ranges, shifted where the leak shows on the STT (turn over-folding lowers WTSD, no 3-bet bluffs lowers 3-bet %, a passive river lowers AF and raises WTSD, calling 3-bets lowers fold to 3-bet).',
+    change: 'Solver-lite plus one leak each. Ranges are its measured ranges, shifted where the leak shows on the STT (turn over-folding lowers WTSD, no 3-bet bluffs lowers 3-bet %, a passive river lowers AF and raises WTSD, calling 3-bets lowers fold to 3-bet).',
     why: 'Fingerprints of advisor-driven bots come from measured play (5000 STT hands each).',
   },
   {
     ids: ['weaktight'],
-    change: 'WTSD 15-23 -> 30-44 (VPIP, PFR, AF 0.6-1.4 and FtB 60-78 kept). The design\'s ordering test "WTSD TAG > weak-tight" became "WTSD callbot > station > fish > TAG".',
+    change: 'WTSD 15-23 -> 30-44 (VPIP, PFR, AF 0.6-1.4 and FtB 60-78 kept). The first ordering test "WTSD TAG > weak-tight" became "WTSD callbot > station > fish > TAG".',
     why: 'A passive player reaches showdown whenever the field checks behind. With FtB 60-78 and AF <= 1.4 its WTSD measures 34-39 on the STT; in a scan of its calibration knobs the lowest WTSD was 26.5, at FtB 83 and AF 5.3 (it almost never calls), so 15-23 is out of reach and its WTSD is not below the TAG\'s (about 27-32).',
   },
   {
@@ -1189,7 +1190,7 @@ export const CATALOGUE_NOTES = [
   {
     ids: ['whale', 'drawchaser'],
     change: 'Parameter limp: whale .5 -> .75, draw chaser .05 (default) -> .5.',
-    why: 'Both play many more hands than they raise (whale VPIP 75 / PFR 14, draw chaser 40 / 9). With little limping, most hands they would play but not raise were folded when first in, and their VPIP stayed below the design range even at the widest calibration.',
+    why: 'Both play many more hands than they raise (whale VPIP 75 / PFR 14, draw chaser 40 / 9). With little limping, most hands they would play but not raise were folded when first in, and their VPIP stayed below the first range even at the widest calibration.',
   },
   {
     ids: ['moody', 'mirror', 'tilter', 'grudge'],
@@ -1198,12 +1199,12 @@ export const CATALOGUE_NOTES = [
   },
   {
     ids: ['shapeshifter'],
-    change: 'PFR 10-32, AF 1.0-4.0 and WTSD 28-50 added to the design\'s overall VPIP 20-50.',
+    change: 'PFR 10-32, AF 1.0-4.0 and WTSD 28-50 added to the overall VPIP 20-50.',
     why: 'Measured on 4 seeds x 2000 hands (VPIP 30-38, PFR 18-22, AF 1.9-2.1, WTSD 37-43); the mix depends on the personas it draws.',
   },
   {
     ids: ['icm-pro', 'bubble-bully', 'chip-gambler', 'desperado', 'limp-shover', 'hero-bully', 'table-captain', 'big-opener'],
-    change: 'New bots (addendum) with measured STT ranges; the limp-shover is measured at 30bb, its intended depth.',
-    why: 'Not in the bots design; ranges are what their parameters produce on the STT.',
+    change: 'Measured STT ranges; the limp-shover is measured at 30bb, its intended depth.',
+    why: 'Their ranges are what their parameters produce on the STT.',
   },
 ];

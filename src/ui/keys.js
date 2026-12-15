@@ -2,7 +2,7 @@
 // never disagree. Letters are read from KeyboardEvent.key (layout-aware), digits from KeyboardEvent.code (so they
 // also work on AZERTY). Key repeat is ignored except for bet-size steps and replay stepping.
 //
-//   resolveKey(e, { replay, drill }) -> { id, index?, shift?, alt? } | null
+//   resolveKey(e, { replay }) -> { id, index?, shift?, alt? } | null
 //   cheatSheet({ drill }) -> HTMLElement (grouped list of <kbd> rows)
 //   isTypingTarget(target) -> true when focus is in an input / select / textarea / contenteditable
 
@@ -28,7 +28,7 @@ export const KEYMAP = [
   { id: 'overlay', group: 'Coach & view', keys: ['O'], label: 'Coach & Stats overlay' },
   { id: 'hud', group: 'Coach & view', keys: ['H'], label: 'HUD layer: seat stats, glance line, grade toasts, all-in equities' },
   { id: 'hint', group: 'Coach & view', keys: ['G'], label: 'Hint: the coach’s recommendation for this decision' },
-  { id: 'tab', group: 'Coach & view', keys: ['Shift', '1…6'], label: 'Overlay tab: Spot, Ranges, Players, Review, Session, Tournament' },
+  { id: 'tab', group: 'Coach & view', keys: ['Shift', '1…6'], label: 'Overlay tab: Spot, Ranges, Players, Review, Session, SNG (tournament)' },
   { id: 'mute', group: 'Coach & view', keys: ['M'], label: 'Sound on / off' },
   { id: 'help', group: 'Coach & view', keys: ['?'], label: 'This cheat sheet' },
   { id: 'escape', group: 'Coach & view', keys: ['Esc'], label: 'Close the top-most: dialog, overlay, armed bet, replay' },

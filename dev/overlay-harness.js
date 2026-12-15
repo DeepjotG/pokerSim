@@ -1,4 +1,4 @@
-// Dev harness for the Coach & Stats overlay (dev/overlay.html): a real Controller game with the stub bots behind
+// Dev harness for the Coach & Stats overlay (dev/overlay.html): a real Controller game with the real bots behind
 // the bridge, a minimal text table with the HUD seat badges, hero action buttons with a size slider (dispatching the
 // dock's 'sizechange' event), the overlay, the glance line and the push/fold drill panel. Development tool only.
 //

@@ -1,7 +1,7 @@
 // Preflop strategy (src/strategy/preflop.js) on real engine views: spot reconstruction for
 // every kind of line a 2-9 handed table produces (including odd lines from weak bots),
 // complete per-class strategies, legal action mixes, the stack-depth regimes, antes,
-// open-size scaling, facing all-ins, opponent ranges and the gto-design.md reference
+// open-size scaling, facing all-ins, opponent ranges and reference
 // decisions. Chips: small blind 5, big blind 10, so every size used here is a whole chip.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -211,7 +211,7 @@ test('preflopMix: legal actions and amounts, frequencies sum to 1', () => {
   assert.doesNotThrow(() => classStrategy(spotFromHistory({ events: [{ type: 'action', player: 3, action: 'raise', to: 1e9 }], bigBlind: BB, seat: 1 })));
 });
 
-test('reference decisions (gto-design preflopCharts / pushFold)', () => {
+test('reference decisions (preflop charts and push/fold)', () => {
   // UTG 100bb: AKs opens 2.5bb, 72o folds
   const aks = mixFor(6, [], 'AhKh');
   assert.equal(aks.actions.length, 1);
@@ -244,7 +244,7 @@ test('reference decisions (gto-design preflopCharts / pushFold)', () => {
   }
   assert.equal(freq(mixFor(6, ['2.5', 'f', 'f', 'f', 'f'], 'Jh9h'), 'call'), 1);
   assert.equal(freq(mixFor(6, ['2.5', 'f', 'f', 'f', 'f'], '7h2c'), 'fold'), 1);
-  // BB vs UTG: 3-bet 4.5%, flat 25.8% (design numbers)
+  // BB vs UTG: 3-bet 4.5%, flat 25.8% (chart numbers)
   const bbEP = preflopStrategy(at(6, ['2.5', 'f', 'f', 'f', 'f']).spot);
   near(pct(bbEP.raise), 4.5, 0.1, 'BB 3-bet vs EP');
   near(pct(bbEP.call), 25.8, 0.1, 'BB flat vs EP');

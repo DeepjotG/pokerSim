@@ -27,7 +27,7 @@
 //   ISO[group]         string (BB: { value, bluff })     raise vs limper(s)
 //   SQUEEZE            { valueVsEP, value, bluff }       open + cold-caller(s)
 //   OVERLIMP, SB_COMPLETE, OVERCALL                      derived (see below)
-// Ranges that the design left unspecified (heads-up SB vs a 3-bet, heads-up BB vs a
+// Ranges with no standard chart to start from (heads-up SB vs a 3-bet, heads-up BB vs a
 // limp) were derived here with the heads-up equity matrix; see HU_* below.
 
 import { ALL_CLASSES, parseRange, comboCount } from '../core/ranges.js';
@@ -148,7 +148,7 @@ export const VS_3BET = {
     value4: 'QQ+, AKs, AKo',
     bluff4: 'A5s-A3s',
   },
-  // Heads-up button vs a 4x BB 3-bet. Not in the design: derived with the HU equity matrix.
+  // Heads-up button vs a 4x BB 3-bet. Derived with the HU equity matrix.
   // Calling 7.5bb to win 12.5bb needs 37.5% raw equity; every class below has >= 36.5% vs
   // the HU_BB_vs_SB value+bluff range (position makes up the gap). 34.8% of hands = 44.5%
   // of the HU_SB core continue (solver outputs continue roughly 45-55% of opens).
@@ -165,8 +165,8 @@ export const VS_3BET = {
  * 3-bettor facing a 4-bet: jam = 5-bet all-in; callIP / callOOP flat with >= 80bb effective
  * (callOOPMix at 50%); below 80bb the jamShort hands jam instead of calling.
  *
- * Integration change against gto-design.md (which flats only in position and folds the rest):
- * with the design's sets the blinds folded 73-84% of their 3-bet ranges to a 4-bet, while a
+ * Change against the first draft (which flatted only in position and folded the rest):
+ * with those sets the blinds folded 73-84% of their 3-bet ranges to a 4-bet, while a
  * 4-bet to ~22bb over a 10bb 3-bet only needs ~60% folds to show a profit with any two cards
  * (+7bb for 32o against the chart replies). The flats below are the hands whose one-step call
  * EV vs the modelled 4-bet range is clearly positive (equity x 0.75 realization out of position
@@ -202,7 +202,7 @@ export const ISO = {
 };
 
 /**
- * Heads-up BB facing an SB limp (complete). Not in the design: derived with the HU equity
+ * Heads-up BB facing an SB limp (complete). Derived with the HU equity
  * matrix vs a limping range of (HU_SB open minus TT+/AQs+/AKo). Value 16.3% (every class has
  * >= 55.8% equity vs that range) + playable/blocker bluffs 5.1% = 21.4%; the rest checks.
  */

@@ -689,7 +689,7 @@ const tilt = {
     const net = netOf(rec, seat) / bb;
     let add = 0;
     const why = [];
-    // the two triggers (lead's addendum): a bad beat - lost a pot in which it had >= 70% all-in equity, losing at
+    // the two triggers: a bad beat - lost a pot in which it had >= 70% all-in equity, losing at
     // least 20bb - or losing 50bb or more over the last 5 hands
     for (const pot of (rec.result && rec.result.pots) || []) {
       if (!pot.allInEquity || !pot.eligible) continue;

@@ -37,13 +37,14 @@ What each player gets:
 | Their own hole cards, the public action, cards shown at showdown | yes | yes |
 | Coach & Stats, HUD, hints, grades, hand-strength label, review | yes, private | only if the host turns on "Friends get their own private coach" (each sees only their own) |
 | Pause after the hand, end the game, remove a player | yes | no |
-| Sit out (cash) / step away, leave | yes | yes |
+| Sit out and come back (cash), leave | yes | yes |
 
 How it stays fair and private:
 - The host's computer runs the table: it shuffles (crypto RNG), deals and checks every action. A browser only sends "fold / call / raise to X".
 - Each player is sent only what their seat may see: other players' cards arrive only when they are shown down. The coach runs inside your own browser on your own view and nothing about it is ever sent.
 - At a shared table there are no take-backs, skips or speed changes. Players who sit out when a blind is due are dealt in again on the big blind, so sitting out can't dodge blinds.
 - A closed tab keeps the seat: its turns are checked or folded after a short grace, and reopening the link in the same browser gets you back in.
+- If your clock runs out twice in a row you are marked away (cash: sitting out) so the table doesn't wait for you. Press **I'm back** in the action bar to play again.
 
 ## Game modes
 
@@ -56,21 +57,24 @@ How it stays fair and private:
 | **Watch bots** | A bots-only table to study styles, with all cards optionally face-up. |
 
 In the lobby, click any seat to pick its bot. There are 14 table presets (Mixed, Fish tank, Tough regs, All optimal, Leak trainers, Silly bots…),
-a difficulty slider, a **Mystery** table (bot types hidden until the end), and a **custom bot builder** with 47 sliders.
+a difficulty slider, a **Mystery** table (bot types hidden until the end), and a **custom bot builder** with 45 sliders and 2 style choices.
 A seed replays identical cards.
 
 ## The bots (59)
 
 | Group | Examples |
 |---|---|
-| **Optimal** (2) | **Solver** (near-optimal: preflop charts, a balanced postflop policy, a river solver); **Nash** (heads-up push/fold) |
+| **Optimal** (2) | **Solver-lite** (near-optimal: preflop charts, a balanced postflop policy, a river solver); **Nash** (heads-up push/fold) |
 | **Strong** (12) | Shark (exploits your tracked stats), TAG, LAG, 3-bet machine, short-stacker, ICM pro, bubble bully, 5 **leak trainers** (near-optimal with one labelled leak each) |
-| **Dynamic** (8) | Learner (adapts to you), Tilter, Mirror (plays your style back), Shapeshifter, Grudge, Moody, Hero-bully, Table captain |
+| **Dynamic** (8) | Learner (adapts to you), Tilter, Mirror (plays a rough copy of your style back), Shapeshifter, Grudge, Moody, Hero-bully, Table captain |
 | **Medium** (11) | ABC, pot-odds robot, nit-reg, autopilot, fancy-play syndrome, fit-or-fold, set miner, position-blind, honest, overbettor, gambler |
 | **Weak** (21) | Nit, scared money, calling station, fish, whale, maniac, limper, min-raiser, donk-bettor, slow-player, bluff-aholic, hero-caller, draw chaser, sticky, beginner (with tells), Hollywood (reverse tells)… |
 | **Gimmicks** (5) | Random, always call, always raise, always all-in, check-fold |
 
 Every bot card shows its style, a summary, **how to beat it**, and its target VPIP / PFR / AF / WTSD.
+
+- **Short-stack styles** buy in short. In a cash game with rebuys, once one holds more than 2.5 buy-ins it cashes out and sits back down short, as a real short-stacker would.
+- **Custom bots:** an untouched copy plays exactly like its template. On a near-optimal template, moving any style slider sets Skill to 0 so your sliders take effect; set Skill in between to blend the two.
 
 ## Coach & Stats overlay
 
@@ -96,19 +100,19 @@ Each source is labelled in the overlay:
 
 | Label | Meaning |
 |---|---|
-| **Nash (exact)** | Heads-up jam-or-fold equilibrium (CFR+, chip EV; exploitability about 1.5e-5 bb per hand at 10 bb). Exact *within* jam-or-fold. |
-| **River solver** | CFR+ on an abstracted river tree (33% / 75% / all-in, one raise), used only when it converges to < 1% of the pot. |
-| **Chart** | Preflop charts with rule-based depth, ante and size adjustments. An approximation, not a solve. |
+| **Nash** | Heads-up jam-or-fold equilibrium (CFR+, chip EV; exploitability about 4e-5 bb per hand at 10 bb). Exact *within* jam-or-fold. |
+| **River solver** | CFR+ on an abstracted river tree (33% / 75% / all-in, one raise) over *estimated* ranges, used only when it converges to < 1% of the pot. |
+| **Charts** | Preflop charts with rule-based depth, ante and size adjustments. An approximation, not a solve. |
 | **Jam/fold approx.** | Multiway short-stack jam/fold with independent callers (no overcalls). |
-| **Heuristic** | Postflop policy anchored to MDF and range/nut advantage. EVs are one-step estimates (equity × realization + fold equity). |
+| **Approx.** | Postflop policy anchored to MDF and range/nut advantage. EVs are one-step estimates (equity × realization + fold equity). |
 | **Exploit** | Balanced play shifted toward a best response to opponents' tracked stats, shrunk toward population averages for small samples. |
 
-Nothing in the app is called "GTO" or "solved" outside the heads-up jam/fold spot. Tournament advice is chip EV, with an ICM warning when payouts matter.
+Nothing in the app is called "GTO". "Solved" appears only for the heads-up jam/fold spot and for the river subgame, which is solved on estimated ranges and labelled that way. Tournament advice is chip EV, with an ICM warning when payouts matter.
 
 ## Proof it works
 
 ```bash
-npm test              # unit tests (about 2 minutes)
+npm test              # unit tests (about 3 minutes on 4 cores)
 npm run verify        # enumerates all 133,784,560 seven-card hands
 npm run test:ui       # end-to-end browser test of the real app (needs Playwright)
 npm run test:lobby    # lobby checks (needs Playwright)
@@ -119,15 +123,21 @@ npm run sim:bots      # bot stats and win rates, e.g. node scripts/sim-bots.js 3
 
 - **Hand evaluator:** all 2,598,960 five-card and 133,784,560 seven-card hands match the textbook category counts.
 - **Rules:** blinds and action order at 2–9 players, min-raises, short all-ins that don't re-open betting (and several that together do), side pots, both ante types, uncalled bets, hands that end during the blinds, tournament places and payouts, undo and retry.
-- **Push/fold:** the heads-up solver gives SB jams 58.3% and BB calls 37.4% at 10 bb. Multiway 6-max 10 bb jam ranges are within 0.3 points of reference values.
-- **Bots:** each bot's measured VPIP / PFR / AF / WTSD lands in its catalogue range. All 59 bots played 7,465 hands across cash, heads-up, short-stack, ante, 250 bb and SNG formats with 0 errors and 0 illegal actions.
-- **Optimal bot vs weak bots** (5,000 hands each, bb/100 ± 95% CI):
+- **Push/fold:** the heads-up solver gives SB jams 58.4% and BB calls 37.4% at 10 bb. Multiway 6-max 10 bb jam ranges are within 0.3 points of reference values.
+- **Bots play legal poker:** in `npm test` the 50 rule-based bots play 3,989 hands (21,153 decisions) of 8-handed cash, short-stacked ante tables,
+  heads-up and two full Sit & Gos, and the 9 coach-driven bots play 90 more hands: 0 illegal actions, chips always add up.
+- **Bots play their label:** each bot's measured VPIP / PFR / AF / WTSD lands in its catalogue range (the rule-based bots, Solver-lite and Nash in `npm test`;
+  `node scripts/calibrate-bots.js --verify --advisor` measures all 59 on 8,000 hands each). Signature habits are tested one by one: the calling station never folds a pair,
+  the pot-odds robot calls exactly at the price, each leak trainer shows its leak, the short-stacker stays short, the Mirror follows your style.
+- **Solver-lite vs weak bots**, bb/100 ± 95% interval, 100 bb stacks, 5,000 hands per cell
+  (`node scripts/sim-bots.js 5000 vs:gto:station,fish,maniac,whale,random,callbot 7`):
 
-  | Format | vs station | vs fish | vs maniac | vs whale | vs random | vs always-call |
+  | Format | vs station | vs fish* | vs maniac | vs whale | vs random | vs always-call |
   |---|---|---|---|---|---|---|
-  | Heads-up | +68 ± 43 | +44 ± 42 | +410 ± 100 | +221 ± 68 | +320 ± 65 | +353 ± 71 |
-  | 6-max | +115 ± 49 | +80 ± 45 | +82 ± 61 | +216 ± 84 | +575 ± 147 | +630 ± 139 |
+  | Heads-up | +177 ± 59 | +16 ± 20 | +221 ± 98 | +187 ± 68 | +286 ± 64 | +283 ± 70 |
+  | 6-max, against 5 | +252 ± 71 | +61 ± 22 | +101 ± 65 | +139 ± 77 | +405 ± 128 | +575 ± 132 |
 
+  \* 20,000 hands (seeds 7 to 10 pooled). Heads-up against the fish the edge is too small to call: the interval includes zero.
 - **Fair play:** bots only see what a real player sees: their own cards, the public action, and cards shown at showdown.
 - **Multiplayer privacy:** every message to every client is checked against the server's cards as it is sent (300+ hands with
   random, stale, foreign and illegal actions, timeouts and dropped connections, plus 5,000 garbage messages): no other player's

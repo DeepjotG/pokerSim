@@ -19,7 +19,7 @@ const OPTIMAL_NOTE =
 /** Catalogue bots of a BOT_GROUPS entry ({ ids } or { tiers }). */
 export function groupBots(group, bots = BOTS) {
   if (!group) return [];
-  // SPEC: { ids?, tiers? }; a 'bots' list (as in TABLE_PRESETS) is accepted too, so a tab is never silently empty
+  // { ids?, tiers? }; a 'bots' list (as in TABLE_PRESETS) is accepted too, so a tab is never silently empty
   const ids = Array.isArray(group.ids) ? group.ids : Array.isArray(group.bots) ? group.bots : null;
   const tiers = Array.isArray(group.tiers) ? group.tiers : null;
   return bots.filter((b) => (ids && ids.includes(b.id)) || (tiers && tiers.includes(b.tier)));

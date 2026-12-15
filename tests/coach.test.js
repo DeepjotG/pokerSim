@@ -1,4 +1,4 @@
-// Coach contract (src/strategy/advisor.js): gto-design.md test 10 on real engine views.
+// Coach contract (src/strategy/advisor.js), checked on real engine views.
 // - Seeded games at 2, 3, 6 and 9 players, preflop to river, with short stacks so that all-ins and side pots occur.
 //   Every decision is checked against the contract (frequencies, legal amounts, bestEV, reasons, sources, key
 //   numbers) in both detail levels.
@@ -104,7 +104,7 @@ function checkAdvice(adv, view, msg) {
   assert.ok(typeof adv.spot.label === 'string' && adv.spot.label.length > 0);
   if (adv.source !== 'NASH_HU' && adv.baseSource !== 'NASH_HU') assert.ok(adv.warnings.some((w) => /model estimates/.test(w)), `${msg}: estimate warning`);
   for (const w of adv.warnings) assert.ok(!/\bsolved\b/i.test(w));
-  // key numbers (gto-design.md and SPEC-STRATEGY: MDF and required equity definitions)
+  // key numbers (MDF and required equity definitions)
   // MDF/alpha: the last bet or raise this street, as chips added vs the pot before it, the defence shared by the
   // players still answering it; preflop with only blinds and limps in there is no bet faced, no pot odds, no MDF
   const kn = adv.keyNumbers;
@@ -751,10 +751,17 @@ test('ICM key numbers and warning with ctx.icm', () => {
 // ---------------------------------------------------------------- latency
 
 test('latency: heads-up flop p95 < 30 ms (fast) and < 150 ms (full)', (t) => {
-  // Each decision is measured in two identical passes (fresh advisor caches) and the faster one is kept, which
-  // filters out scheduling noise from other processes on a shared machine. The budgets are for a quiet machine:
-  // when the 1-minute load average exceeds half the cores (for example the whole suite running in parallel), the
-  // limits get 50% slack and the diagnostic line reports it.
+  // Each decision is measured in two identical passes (fresh advisor caches) and the faster one is kept. A decision's
+  // time is min(wall clock, process CPU time): the CPU time leaves out the wait for a core while other test files or
+  // programs run (the load average, which lags by a minute, used to decide a slack and missed short bursts), and the
+  // wall clock caps the CPU time where V8's parallel GC threads add to it.
+  const timed = (fn) => {
+    const t0 = performance.now();
+    const c0 = process.cpuUsage();
+    const out = fn();
+    const cpu = process.cpuUsage(c0);
+    return { out, ms: Math.min(performance.now() - t0, (cpu.user + cpu.system) / 1000) };
+  };
   const measure = () => {
     const fast = [];
     const full = [];
@@ -771,10 +778,10 @@ test('latency: heads-up flop p95 < 30 ms (fast) and < 150 ms (full)', (t) => {
       }
       if (g.hand.finished || g.hand.street !== 'flop') continue;
       const view = viewToAct(g);
-      fast.push(advise(view, { detail: 'fast' }).ms);
-      const b = advise(view, { detail: 'full' });
+      fast.push(timed(() => advise(view, { detail: 'fast' })).ms);
+      const b = timed(() => advise(view, { detail: 'full' }));
       full.push(b.ms);
-      checkAdvice(b, view, `latency seed ${seed}`);
+      checkAdvice(b.out, view, `latency seed ${seed}`);
     }
     return { fast, full };
   };
@@ -783,11 +790,8 @@ test('latency: heads-up flop p95 < 30 ms (fast) and < 150 ms (full)', (t) => {
   const fast = r1.fast.map((x, k) => Math.min(x, r2.fast[k]));
   const full = r1.full.map((x, k) => Math.min(x, r2.full[k]));
   const p95 = (xs) => xs.slice().sort((x, y) => x - y)[Math.min(xs.length - 1, Math.floor(0.95 * xs.length))];
-  const load = os.loadavg()[0];
-  const busy = load > 0.5 * os.cpus().length;
-  const slack = busy ? 1.5 : 1;
-  t.diagnostic(`heads-up flop p95: fast ${p95(fast).toFixed(1)} ms, full ${p95(full).toFixed(1)} ms (load ${load.toFixed(2)} on ${os.cpus().length} cores${busy ? ', busy: limits x1.5' : ''})`);
+  t.diagnostic(`heads-up flop p95: fast ${p95(fast).toFixed(1)} ms, full ${p95(full).toFixed(1)} ms (CPU time; load ${os.loadavg()[0].toFixed(2)} on ${os.cpus().length} cores)`);
   assert.ok(fast.length >= 10 && fast.every(fin) && full.every(fin));
-  assert.ok(p95(fast) < 30 * slack, `fast p95 ${p95(fast).toFixed(1)} ms`);
-  assert.ok(p95(full) < 150 * slack, `full p95 ${p95(full).toFixed(1)} ms`);
+  assert.ok(p95(fast) < 30, `fast p95 ${p95(fast).toFixed(1)} ms`);
+  assert.ok(p95(full) < 150, `full p95 ${p95(full).toFixed(1)} ms`);
 });

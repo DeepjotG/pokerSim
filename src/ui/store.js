@@ -41,14 +41,10 @@ export const DEFAULT_SETTINGS = {
   revealFoldedInReview: true, // after a hand, Review shows folded hole cards too (off in Exam / Mystery)
 };
 
+/** localStorage, or null when the browser has none or blocks it. No write test: a full storage can still be read. */
 function storage() {
   try {
-    const s = globalThis.localStorage;
-    if (!s) return null;
-    const k = `${PREFIX}probe`;
-    s.setItem(k, '1');
-    s.removeItem(k);
-    return s;
+    return globalThis.localStorage || null;
   } catch {
     return null;
   }
@@ -86,15 +82,49 @@ export function remove(key) {
   }
 }
 
-/** Settings = defaults merged with what was saved (unknown keys dropped, wrong types ignored). */
+/** The values each choice setting may take (anything else found in storage falls back to the default). */
+export const SETTING_CHOICES = {
+  theme: ['auto', 'dark', 'light'],
+  speed: ['realistic', 'normal', 'fast', 'instant'],
+  units: ['bb', 'chips'],
+  animations: ['full', 'reduced', 'off'],
+  overlayTab: ['spot', 'ranges', 'players', 'review', 'session', 'tournament'],
+  coachTiming: ['live', 'afterAct', 'afterHand', 'off'],
+  assistPreset: ['clean', 'guided', 'learning', 'exam', 'custom'],
+  coachMode: ['balanced', 'exploit'],
+  mistakeAlerts: ['off', 'inaccuracy', 'mistake', 'blunder'],
+  feltColor: ['green', 'navy', 'burgundy', 'charcoal'],
+  cardBack: ['classic', 'blue', 'red'],
+};
+/** Number settings and their limits. */
+export const SETTING_LIMITS = { volume: [0, 1], lambda: [0, 1], autoDealDelay: [0, 10000] };
+
+/**
+ * One stored setting, checked: the value to use, or undefined to keep the default. Storage is edited by hand, kept
+ * from older versions or damaged, so a value counts only when it has the default's type and is one the app knows.
+ */
+export function validSetting(key, v) {
+  if (!Object.prototype.hasOwnProperty.call(DEFAULT_SETTINGS, key)) return undefined; // own keys only ('__proto__' is not a setting)
+  const d = DEFAULT_SETTINGS[key];
+  if (d === null) return v === null || typeof v === 'boolean' ? v : undefined; // showBotCards: null | true | false
+  if (typeof v !== typeof d) return undefined;
+  if (SETTING_CHOICES[key]) return SETTING_CHOICES[key].includes(v) ? v : undefined;
+  if (typeof d === 'number') {
+    if (!Number.isFinite(v)) return undefined;
+    const lim = SETTING_LIMITS[key];
+    return lim ? Math.min(lim[1], Math.max(lim[0], v)) : v;
+  }
+  return v;
+}
+
+/** Settings = defaults merged with what was saved (unknown keys dropped, wrong types and unknown values ignored). */
 export function loadSettings() {
   const raw = load('settings', null);
   const saved = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
   const out = { ...DEFAULT_SETTINGS };
   for (const [k, v] of Object.entries(saved)) {
-    if (!Object.prototype.hasOwnProperty.call(DEFAULT_SETTINGS, k)) continue; // own keys only ('__proto__' is not a setting)
-    const d = DEFAULT_SETTINGS[k];
-    if (d === null || v === null || typeof v === typeof d) out[k] = v;
+    const ok = validSetting(k, v);
+    if (ok !== undefined) out[k] = ok;
   }
   return out;
 }

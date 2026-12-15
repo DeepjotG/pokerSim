@@ -3,11 +3,20 @@
 
 import { RANKS, RANK_NAMES, SUIT_NAMES, SUIT_SYMBOLS, rankOf, suitOf } from '../core/cards.js';
 
+// One formatter per number of decimals: building one costs about 30 µs, and a Ranges or Spot render formats
+// thousands of numbers (toLocaleString builds a new one on every call).
+const FORMATTERS = new Map();
+function formatter(d) {
+  let f = FORMATTERS.get(d);
+  if (!f) FORMATTERS.set(d, (f = new Intl.NumberFormat('en-US', d === undefined ? undefined : { maximumFractionDigits: d })));
+  return f;
+}
+
 /** Number with at most `d` decimals and no trailing zeros: 6 -> '6', 2.5 -> '2.5', 2.25 -> '2.3' (d=1). */
 export function fmtNum(x, d = 1) {
   if (x == null || !Number.isFinite(x)) return '–';
   const r = Math.round(x * 10 ** d) / 10 ** d;
-  return (Object.is(r, -0) ? 0 : r).toLocaleString('en-US', { maximumFractionDigits: d });
+  return formatter(d).format(Object.is(r, -0) ? 0 : r);
 }
 
 /** Chips as big blinds: fmtBB(12, 2) -> '6 bb'. */
@@ -18,7 +27,7 @@ export function fmtBB(chips, bb, d = 1) {
 /** Amount in the user's units. opts = { bb, units: 'bb'|'chips' }. */
 export function fmtAmt(chips, { bb, units = 'bb' } = {}) {
   if (chips == null || !Number.isFinite(chips)) return '–';
-  return units === 'chips' || !bb ? Math.round(chips).toLocaleString('en-US') : fmtBB(chips, bb);
+  return units === 'chips' || !bb ? formatter(undefined).format(Math.round(chips)) : fmtBB(chips, bb);
 }
 
 /** Signed amount: '+6 bb', '−2.5 bb', '0 bb' (uses a real minus sign). */

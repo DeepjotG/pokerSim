@@ -1488,7 +1488,7 @@ export function mountOverlay({ root, controller, getSettings, setSettings, actio
       );
       const marks = actual ? { [actual]: `${v.name || nameOf(v.seat)} had ${actual}` } : null;
       card.append(rangeGrid(v.grid169, { heroClass: heroCls, marks, caption: `${v.name || nameOf(v.seat)}'s estimated range` }));
-      const sum = el('p.ov-range-sum', {}, typeof v.summary === 'string' && v.summary && !/^stub/.test(v.summary) ? `${v.summary} · ` : '', el('span.ov-mono', {}, rangeSummary(v.grid169)));
+      const sum = el('p.ov-range-sum', {}, typeof v.summary === 'string' && v.summary ? `${v.summary} · ` : '', el('span.ov-mono', {}, rangeSummary(v.grid169)));
       card.append(sum);
       const meta = [];
       if (v.model === 'read') meta.push('shaped by their stats');
@@ -1840,6 +1840,8 @@ export function mountOverlay({ root, controller, getSettings, setSettings, actio
       pr.append(bar, lg);
       const worst = C.decisions.filter((d) => d.grade && BAD.has(d.grade.grade)).sort((a, b) => (num(b.grade.evLossBB) ?? 0) - (num(a.grade.evLossBB) ?? 0)).slice(0, 3);
       if (worst.length) {
+        // only hands still in the hand history can be opened in the Review
+        const kept = new Set(((C.session && C.session.history) || []).map((r) => r.number));
         pr.append(
           el('h4.ov-h4', {}, 'Costliest decisions'),
           el(
@@ -1849,7 +1851,9 @@ export function mountOverlay({ root, controller, getSettings, setSettings, actio
               el(
                 'li',
                 {},
-                el('button.ov-link', { type: 'button', onclick: () => setTab('review', { hand: d.handNumber }) }, `Hand #${d.handNumber}`),
+                kept.has(d.handNumber)
+                  ? el('button.ov-link', { type: 'button', onclick: () => setTab('review', { hand: d.handNumber }) }, `Hand #${d.handNumber}`)
+                  : el('span.ov-worst-gone', { title: 'Only the most recent hands are kept for review.' }, `Hand #${d.handNumber} (no longer kept)`),
                 el('span.ov-muted', {}, ` ${d.street} · `),
                 el('span', {}, chosenText(d, null)),
                 gradeChip(d.grade, { exact: !!(d.advice && d.advice.source === 'NASH_HU') }),

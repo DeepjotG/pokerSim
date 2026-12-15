@@ -1,5 +1,5 @@
-// Playwright check of the Coach & Stats overlay, the HUD layer and the push/fold drill panel (OVERLAY agent).
-// Drives the dev harness dev/overlay.html (a real Controller game with the stub bots) on port $PORT (default 8103) at 1440x900 and
+// Playwright check of the Coach & Stats overlay, the HUD layer and the push/fold drill panel.
+// Drives the dev harness dev/overlay.html (a real Controller game with the real bots) on port $PORT (default 8103) at 1440x900 and
 // 390x844, dark and light. Fails on console errors / page errors, visible 'NaN' / 'undefined' / 'null', horizontal
 // overflow, the page scrolling on the phone, or a broken flow (tabs, snaps, coach timing, hint, HUD, review, drill).
 // Usage: node scripts/ui-overlay-check.js            (SHOTS=<dir> saves overlay-*.png screenshots there)
@@ -7,7 +7,14 @@ import { createRequire } from 'node:module';
 import { mkdirSync } from 'node:fs';
 import { startServer } from './serve.js';
 
-const { chromium } = createRequire(import.meta.url)('playwright');
+let chromium;
+try {
+  // require() honours NODE_PATH / global installs, which ESM import does not
+  ({ chromium } = createRequire(import.meta.url)('playwright'));
+} catch {
+  console.error('ui-overlay-check: Playwright is not installed (npm i -D playwright && npx playwright install chromium).');
+  process.exit(2);
+}
 const PORT = Number(process.env.PORT) || 8103;
 const BASE = `http://localhost:${PORT}/dev/overlay.html`;
 const SHOTS = process.env.SHOTS || '';

@@ -129,7 +129,7 @@ const RAISE_NAMES = ['', 'open', '3bet', '4bet', '5bet', '6bet', '7bet'];
  * @param {Array} [o.players] view.players (start stack = stack + contributed during a hand)
  * @param {number[]} [o.startStacks] start-of-hand stacks by seat (use for finished hands)
  * @param {number} o.bigBlind chips; [o.ante] chips per player; o.seat; [o.upto]
- * @returns {object} Spot (see the interface notes in the module header and SPEC)
+ * @returns {object} Spot (see the interface notes in the module header)
  */
 export function spotFromHistory({ events = [], positions = {}, players = null, bigBlind, ante = 0, seat, upto, startStacks = null } = {}) {
   const ev = Array.isArray(events) ? events : [];
@@ -1373,7 +1373,7 @@ function topByEquity(p) {
 // Opponent ranges implied by their actions
 // =====================================================================================
 
-// Beta prior strengths n0 of the read-view stats (gto-design.md); the means come from baselines.js for the table
+// Beta prior strengths n0 of the read-view stats; the means come from baselines.js for the table
 // size, so a stat is compared with what the baseline itself does at this many players (the 6-max means are the
 // design's rfiEP .18, rfiLP .40, limp .02, threeBet .08, vpip .24, pfr .19; fourBet is the measured .04, not .25).
 const STAT_N0 = { rfiEP: 15, rfiLP: 15, limp: 15, threeBet: 30, fourBet: 10, vpip: 25, pfr: 25 };

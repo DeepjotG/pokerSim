@@ -279,7 +279,23 @@ export function createReview({ controller, getSettings, actions = {}, isVisible 
     return { rec: { ...base, holes }, reveal: false };
   }
 
-  const decisionsOf = (n) => C.decisions.filter((d) => d.handNumber === n);
+  // decisions by hand number: indexed once and rebuilt only when the list changed (the history list asks for every
+  // kept hand on each render)
+  let decIndex = { list: null, len: -1, last: null, map: new Map() };
+  const decisionsOf = (n) => {
+    const list = C.decisions || [];
+    const last = list.length ? list[list.length - 1] : null;
+    if (decIndex.list !== list || decIndex.len !== list.length || decIndex.last !== last) {
+      const map = new Map();
+      for (const d of list) {
+        const a = map.get(d.handNumber);
+        if (a) a.push(d);
+        else map.set(d.handNumber, [d]);
+      }
+      decIndex = { list, len: list.length, last, map };
+    }
+    return decIndex.map.get(n) || [];
+  };
   const typesVisible = () => !(settings().hideBotTypes || (C.settings && C.settings.hideBotTypes)) || (!!S() && S().over && C.settled !== false);
 
   function currentSel() {
@@ -287,6 +303,13 @@ export function createReview({ controller, getSettings, actions = {}, isVisible 
     if (!hist.length) return null;
     if (st.sel != null && hist.some((r) => r.number === st.sel)) return st.sel;
     return hist[hist.length - 1].number;
+  }
+
+  /** The hand that was asked for but is no longer kept (only the latest hands are), else null. */
+  function droppedSel() {
+    const hist = doneHistory();
+    if (st.sel == null || !hist.length || hist.some((r) => r.number === st.sel)) return null;
+    return st.sel < hist[0].number ? st.sel : null;
   }
 
   // ---------------------------------------------------------------- hindsight equity (idle queue)
@@ -717,6 +740,11 @@ export function createReview({ controller, getSettings, actions = {}, isVisible 
     if (n == null) {
       if (!live) container.append(emptyState('No finished hands yet', 'After each hand: every card, the grade of each of your decisions and the coach mix.'));
       return;
+    }
+    const gone = droppedSel();
+    if (gone != null) {
+      const kept = s.history.length;
+      container.append(el('p.ov-note.ov-rv-gone', { role: 'status' }, `Hand #${gone} is no longer kept (the history holds the last ${kept === 1 ? 'hand' : `${kept} hands`}). Showing hand #${n}, the latest.`));
     }
     const hs = guard(() => handSection(n));
     if (hs) container.append(hs);

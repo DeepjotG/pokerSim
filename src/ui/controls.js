@@ -37,6 +37,21 @@ export const DEFAULT_PRESETS = {
   bet: [33, 50, 66, 75, 100, 150],
   raise: [2.5, 3, 4, 'pot'],
 };
+/**
+ * Saved bet presets, checked: { context: [options...] } with only known contexts and options (at most 6 each, in
+ * the menu's order), or null when nothing valid is left. Storage may hold anything (hand-edited, older versions).
+ */
+export function cleanBetPresets(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const out = {};
+  for (const ctx of Object.keys(PRESET_OPTIONS)) {
+    if (!Object.prototype.hasOwnProperty.call(raw, ctx) || !Array.isArray(raw[ctx])) continue;
+    const picks = PRESET_OPTIONS[ctx].filter((x) => raw[ctx].includes(x)).slice(0, 6);
+    if (picks.length) out[ctx] = picks;
+  }
+  return Object.keys(out).length ? out : null;
+}
+
 export const PRESET_CONTEXTS = {
   open: 'Preflop, unopened (bb, +1 bb per limper)',
   vsOpen: 'Preflop, facing an open (x the raise)',
@@ -500,7 +515,7 @@ export function mountControls(root, { controller, getSettings, setSettings, feat
   // ------------------------------------------------------------------ action buttons
 
   /**
-   * Push/fold drill against jam-or-fold bots (ux-design game modes): when every live opponent only jams or folds at
+   * Push/fold drill against jam-or-fold bots: when every live opponent only jams or folds at
    * this depth (catalogue params.pushFoldBB >= the effective stack in bb, the bots' own test), the hero sees only
    * Fold / All-in, or Call / Fold facing a jam. Against other bots, or deeper, the normal buttons appear.
    */
@@ -681,7 +696,8 @@ export function mountControls(root, { controller, getSettings, setSettings, feat
       return;
     }
     ctx = sizingContext(view, legal);
-    const chosen = (S().betPresets && S().betPresets[ctx.kind]) || DEFAULT_PRESETS[ctx.kind];
+    const mine = S().betPresets && S().betPresets[ctx.kind];
+    const chosen = Array.isArray(mine) && mine.length ? mine : DEFAULT_PRESETS[ctx.kind];
     const seen = new Set([legal.minRaiseTo, legal.maxRaiseTo]);
     const list = [];
     for (const p of chosen.slice(0, 6)) {

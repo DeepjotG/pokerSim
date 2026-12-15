@@ -16,7 +16,7 @@ export const CUSTOM_PREFIX = 'custom:';
 const MAX_CUSTOM = 60;
 const GROUP_ORDER = ['Preflop', 'Postflop', 'Calling', 'Sizing', 'Brain'];
 
-// ABC defaults of the bots design, used by the estimator for any parameter the catalogue's PARAMS does not list.
+// ABC defaults, used by the estimator for any parameter the catalogue's PARAMS does not list.
 const FALLBACK = {
   vpip: 0.21, pfr: 0.15, limp: 0.05, jam: 0, aggr: 0.75, cbet: 0.55, barrel: 0.25, bluff: 0.06, semiBluff: 0.4,
   donk: 0.05, slowplay: 0.1, checkRaise: 0.05, callMargin: 0.03, sticky: 0.1, drawChase: 0.2, heroCall: 0.05,
@@ -70,7 +70,7 @@ const pv = (params, key) => {
 // ------------------------------------------------------------------ fingerprint estimate
 
 // Linear models fitted (sign-constrained least squares, a few weights pinned so every slider moves the estimate in
-// the intuitive direction) to the target fingerprints of the 32 parametric bots of the catalogue design. Check:
+// the intuitive direction) to the target fingerprints of the 32 parametric bots of the catalogue. Check:
 // AF lands within ±10% of the target range for 31/32 of them, WTSD within ±2 points for 28/32. VPIP and PFR are the
 // sliders' own targets (the catalogue calibrates the bots to hit them). It is a rough estimate, not a simulation.
 const AF_MODEL = {

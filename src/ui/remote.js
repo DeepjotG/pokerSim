@@ -19,6 +19,7 @@ import { classifyHand } from '../strategy/handinfo.js';
 import { advise, gradeDecision, getBot } from './bridge.js';
 import { el, clear } from './dom.js';
 import * as store from './store.js';
+import { trimAdvice, trimCursor } from './decisionlog.js';
 
 const GRADE_ORDER = ['best', 'in-mix', 'fine', 'inaccuracy', 'mistake', 'blunder'];
 const gradeAtLeast = (g, min) => min !== 'off' && GRADE_ORDER.indexOf(g) >= GRADE_ORDER.indexOf(min);
@@ -767,12 +768,12 @@ export class RemoteController {
     }, 30);
   }
 
+  /** Keep the full coach advice only while it can still be shown (decisionlog.js). */
   _trimAdvice() {
-    const keepFrom = this.decisions.length ? this.decisions[this.decisions.length - 1].handNumber - 30 : 0;
-    for (const d of this.decisions) {
-      if (d.handNumber >= keepFrom) break;
-      if (d.advice && d.advice.ranges) d.advice = { ...d.advice, ranges: undefined, trimmed: true };
-    }
+    const ds = this.decisions;
+    if (!ds.length) return;
+    const h = this._mirror ? this._mirror.history : null;
+    trimAdvice(ds, (this._trim = this._trim || trimCursor()), ds[ds.length - 1].handNumber, h && h.length ? h[0].number : null);
   }
 
   // ------------------------------------------------------------------ render state

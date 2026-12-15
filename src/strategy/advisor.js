@@ -2,9 +2,9 @@
 // The coach overlay calls it with detail 'full'; the near-optimal and exploitative bots call it with detail 'fast'.
 //
 // It wires the near-GTO (approx.) engine together and explains it:
-//   preflop   S1 preflop.js: charts (CHART), jam/fold (heads-up jam-or-fold is exact Nash: NASH_HU; multiway
+//   preflop   preflop.js: charts (CHART), jam/fold (heads-up jam-or-fold is exact Nash: NASH_HU; multiway
 //             jam/fold is an approximation: JAMFOLD_APPROX), off-chart lines by matrix EV (HEURISTIC)
-//   postflop  S2 rangemodel.js (every player's range from the public actions), streettable.js (range-vs-range
+//   postflop  rangemodel.js (every player's range from the public actions), streettable.js (range-vs-range
 //             equities with exact card removal) and postflop.js (the heuristic range policy: HEURISTIC); heads-up
 //             rivers may be solved on an abstracted tree by riversolver.js (RIVER_SOLVER)
 //   exploit   exploit.js: bounded deviations from observed opponent stats (source EXPLOIT when they move the mix)
@@ -15,7 +15,7 @@
 // HONESTY. Only heads-up jam-or-fold is solved exactly. Everything else is an approximation, and EVs are one-step
 // model estimates (equity x realization x pot, plus fold equity for bets), never solver values.
 //
-// EV MODEL (gto-design.md coachOutputs). All EVs are in chips, relative to folding now (chips already in the pot
+// EV MODEL. All EVs are in chips, relative to folding now (chips already in the pot
 // are sunk):
 //   EV(fold) = 0;  EV(check) = e R P;  EV(call) = e R (P + C) - C;
 //   EV(bet/raise adding A) = f P + (1 - f)(e_called R (P + A + C_v) - A), f = fold probability (multiway: product).
@@ -23,19 +23,19 @@
 //   Preflop (detail 'full' only):
 //   - Equities are matrix equities (jamfold.js) against the opponents' ranges (preflop.js seatRange).
 //   - R = 0.9 in position or 0.75 out of position, times a playability factor (0.8 for 72o up to 1.1 for AA).
-//     This is the same as S1's off-chart heuristic.
-//   - Calling with players still to act costs 3% of the final pot per player (S1's rule).
+//     This is the same as preflop.js's off-chart heuristic.
+//   - Calling with players still to act costs 3% of the final pot per player (preflop.js's rule).
 //   - For a raise, every live opponent answers with its own baseline strategy in the hypothetical spot after the
 //     raise (spotFromHistory + preflopStrategy, card removal by the hero's cards at class level). The hand is won
 //     when all fold. Otherwise each continuer either calls (the pot is realized as above) or re-raises, and then we
 //     fold unless calling the re-raise is better.
 //   - Anchor: in an equilibrium no deviation profits, so raising the worst hand in the deck (32o) must not profit.
-//     The charts' simplified continue sets can fold more often than the break-even point allows (the design's
+//     The charts' simplified continue sets can fold more often than the break-even point allows (the first draft's
 //     original reply to a 4-bet, 'jam QQ+/AK, fold the rest', kept about 19% of a big-blind 3-bet range where 39%
 //     is needed, and priced a 4-bet with any two cards at +7bb; charts.js VS_4BET is wider now). When 32o would
 //     profit, the replies' folds are scaled down until it no longer does, and the best folded hands call instead.
 //     parts.foldEquityCharts keeps the unanchored value.
-//   - Jam/fold spots use S1's solver EVs (unrounded), which are exact in NASH_HU (pushfold.js pushGain/callGain).
+//   - Jam/fold spots use preflop.js's solver EVs (unrounded), which are exact in NASH_HU (pushfold.js pushGain/callGain).
 //     Actions outside the jam/fold game that the solution does not play (a limp, a small raise) get ev = null and
 //     only a rough one-step estimate in evApprox, so that ev, bestEV and the grading stay on the solver's scale.
 //   Uncertainty bands are +-1 sigma, with sigma_e = 0.03-0.07 equity (range model plus flop sampling) and sigma_f =
@@ -67,7 +67,7 @@
 //   the public hand records in ctx.history. It is computed per record and cached, so an undo that removes hands
 //   also removes what was learned from them.
 //
-// INTERFACE (SPEC-STRATEGY.md S3)
+// INTERFACE
 //   advise(view, ctx = {}) -> Advice. It never throws. On a view where it is not view.seat's turn, the mix is empty.
 //     ctx = { tracker?: Tracker (tendencies(seat)), history?: public hand records, mode: 'balanced'|'exploit',
 //             lambda: exploit strength 0..1 (default 0.7), detail: 'fast'|'full' (default 'fast'),
@@ -131,7 +131,7 @@ export const COACH = {
   mergeBelow: 0.02, // exploit mixes: entries under 2% are merged into a neighbour
   sigmaF: 0.08, // fold-probability uncertainty (EV bands)
   sigmaE: { preflop: 0.03, flop: 0.07, turn: 0.05, river: 0.03 }, // equity uncertainty: range model (+ flop sampling)
-  squeezeCost: 0.03, // preflop call: share of the final pot lost per player still to act (S1's rule)
+  squeezeCost: 0.03, // preflop call: share of the final pot lost per player still to act (preflop.js's rule)
   shallowBB: 25, // preflop: no EV estimate for non-all-in raises at this effective depth or less (see preflopEVs)
 };
 
@@ -156,7 +156,7 @@ function fmtBB(chips, bb) {
   return `${v >= 10 ? v.toFixed(1) : r2(v)}bb`;
 }
 
-/** Playability-based realization factor per class (S1's off-chart heuristic): 0.8 (72o) .. 1.1 (AA). */
+/** Playability-based realization factor per class (preflop.js's off-chart heuristic): 0.8 (72o) .. 1.1 (AA). */
 const REALIZE = (() => {
   let lo = Infinity;
   let hi = -Infinity;
@@ -186,7 +186,7 @@ const randomEquities = () => (RANDOM_EQ = RANDOM_EQ || equitiesVsRange(null).equ
 // ------------------------------------------------------------------------------------------------ range trackers
 
 /**
- * A RangeTracker whose street tables are private to the instance instead of S2's process-wide LRU cache. The
+ * A RangeTracker whose street tables are private to the instance instead of rangemodel.js's process-wide LRU cache. The
  * tables are built exactly as getStreetTable() builds them (same live-combo rule, same seeded runouts), so the
  * numbers match. The coach therefore never adds combos to, or evicts, the tables the bots use, and the bots'
  * tables cannot be evicted by other games running in the same process.
@@ -286,7 +286,7 @@ function rangeTrackerFor(hc, view, tracker, role) {
   }
   if (!pair[role]) {
     pair[role] = new IsolatedRangeTracker({
-      preflopStrategy: (spot) => preflopStrategy(spot), // S1's vector form (no per-call allocation)
+      preflopStrategy: (spot) => preflopStrategy(spot), // preflop.js's vector form (no per-call allocation)
       spotFromHistory,
       stats: statsFn(tracker),
     });
@@ -313,7 +313,7 @@ function recordKey(rec) {
 
 /**
  * Replay one finished public hand through a fresh range tracker and classify the shown hands' bets and calls (bluff
- * or value, light call) with S2's observeShowdown. Returns { seat: counters } (empty when nothing was shown).
+ * or value, light call) with rangemodel.js's observeShowdown. Returns { seat: counters } (empty when nothing was shown).
  */
 function replayRecord(rec) {
   const holes = {};
@@ -498,7 +498,7 @@ function liveClassCounts(dead) {
   return out;
 }
 
-/** S1's raise snapping: whole chips, at least minRaiseTo, all-in at >= 85% of the maximum. */
+/** preflop.js's raise snapping: whole chips, at least minRaiseTo, all-in at >= 85% of the maximum. */
 function snapPreflopRaise(toChips, L, bb, multiple = null) {
   const max = L.maxRaiseTo;
   let to = Math.round(toChips);
@@ -508,7 +508,7 @@ function snapPreflopRaise(toChips, L, bb, multiple = null) {
   return { type: 'raise', to, sizeLabel: `${x}bb${multiple ? ` (${Math.round(multiple * 10) / 10}x)` : ''}` };
 }
 
-/** Legal preflop actions for one class's frequencies {fold, call, raise, allin} (the rules of S1's preflopMix). */
+/** Legal preflop actions for one class's frequencies {fold, call, raise, allin} (the rules of preflop.js's preflopMix). */
 function preflopActionsFromFreqs(f, strat, view, sizeAddBB = 0) {
   const L = view.legal;
   const bb = view.bigBlind || 1;
@@ -709,12 +709,12 @@ function preflopEVs(cands, view, S, spot, i, ropts) {
   const vsSeats = inPot.length ? inPot : S.live.map((p) => p.id).slice(0, 1);
   const R = (spot.ip ? 0.9 : 0.75) * REALIZE[i];
   const e = multiEquity(i, vsSeats.map(rangeOf));
-  // At 25bb or less, S1 answers a non-all-in raise with a re-jam solve per opponent (20-110 ms each when cold), so
-  // those raises get no EV estimate (S1 prices the jam and the fold itself).
+  // At 25bb or less, preflop.js answers a non-all-in raise with a re-jam solve per opponent (20-110 ms each when cold), so
+  // those raises get no EV estimate (preflop.js prices the jam and the fold itself).
   const heroTotal = (view.stack || 0) + S.heroBet;
   const shallow = S.live.some((p) => !p.allIn && p.stack > 0 && Math.min(heroTotal, (p.stack || 0) + (p.bet || 0)) <= COACH.shallowBB * S.bb);
   for (const a of cands) {
-    if (fin(a.ev)) continue; // S1's solver EVs (jam/fold, calling a jam) are kept
+    if (fin(a.ev)) continue; // preflop.js's solver EVs (jam/fold, calling a jam) are kept
     if (AGGR.has(a.type) && shallow && a.to < view.legal.maxRaiseTo) continue;
     if (a.type === 'fold') a.ev = 0;
     else if (a.type === 'check') {
@@ -783,7 +783,7 @@ function totalVariation(a, b) {
 function preflopCore(view, S, o, hc, rng) {
   const full = o.detail === 'full';
   const exploitMode = o.mode === 'exploit' && o.lambda > 0 && !!o.tracker;
-  // S1's detail 'full' only adds pushFold.flipStackBB (a bisection of up to 6 jam/fold solves, 35-240 ms cold):
+  // preflop.js's detail 'full' only adds pushFold.flipStackBB (a bisection of up to 6 jam/fold solves, 35-240 ms cold):
   // too slow for the coach's latency budget, so the advice never asks for it
   const pm = preflopMix(view, { detail: 'fast', jamFoldBB: o.jamFoldBB });
   const spot = pm.spot;
@@ -812,7 +812,7 @@ function preflopCore(view, S, o, hc, rng) {
       if (!has(r.type, r.to) && !(r.type === 'allin' && has('allin'))) out.push({ ...r, freq: 0 });
       if (!has('allin')) out.push({ type: 'allin', to: L.maxRaiseTo, sizeLabel: 'all-in', freq: 0 });
     }
-    // S1 rounds its jam/fold EVs to 0.001bb: take the solver's unrounded values (exact pushGain/callGain heads-up)
+    // preflop.js rounds its jam/fold EVs to 0.001bb: take the solver's unrounded values (exact pushGain/callGain heads-up)
     const jn = strat && strat.notes;
     for (const a of out) {
       const jam = jn && jn.jam && jn.jam.ev && !jn.jam.calling ? jn.jam.ev[i] : null;
@@ -828,7 +828,7 @@ function preflopCore(view, S, o, hc, rng) {
         if (k.parts) a.parts = { ...k.parts };
       }
     }
-    // In jam/fold spots S1's solver prices the jam/fold game (exactly heads-up). Actions outside that game (a limp,
+    // In jam/fold spots preflop.js's solver prices the jam/fold game (exactly heads-up). Actions outside that game (a limp,
     // a small raise) only get the rough one-step estimate, kept apart in evApprox so that ev, bestEV and the
     // grading stay on the solver's scale.
     const inJamFold = (a) => a.type === 'fold' || a.type === 'allin' || (a.type === 'call' && facingAllIn);
@@ -858,7 +858,7 @@ function preflopCore(view, S, o, hc, rng) {
   if (strat && o.tracker && (exploitMode || full)) {
     const seats = (spot.players || []).filter((p) => p.seat !== view.seat).map((p) => p.seat);
     const profiles = profilesFor(o, seats, view);
-    // the read view of S1 (opponent ranges shaped by their stats) for the hero's own strategy
+    // the read view of preflop.js (opponent ranges shaped by their stats) for the hero's own strategy
     const stratR = exploitMode && stats ? preflopStrategy(spot, { stats }) : strat;
     const ex = preflopExploit({ strat: stratR, spot, profiles, lambda: o.lambda });
     notes = ex.notes;
@@ -1811,10 +1811,10 @@ function interpolateEV(cands, to) {
 }
 
 /**
- * Grade the action the user took (as applied by the engine) against the advice (gto-design.md and the addenda):
+ * Grade the action the user took (as applied by the engine) against the advice:
  *   - folding when checking was free: 'blunder'
  *   - in the mix (>= 10%): 'best' (the most frequent or the highest-EV action) or 'in-mix'
- *   - push/fold spots: EV loss in bb: < 0.05 fine, < 0.25 inaccuracy, < 1 mistake, else blunder (S1's solver EVs;
+ *   - push/fold spots: EV loss in bb: < 0.05 fine, < 0.25 inaccuracy, < 1 mistake, else blunder (preflop.js's solver EVs;
  *     exact in heads-up)
  *   - preflop chart spots, a hand outside the chart for that action: 'rings' by playability (the next 5% of hands:
  *     inaccuracy; farther: mistake; folding 85%+ equity or losing 2bb+ in the EV model: blunder)

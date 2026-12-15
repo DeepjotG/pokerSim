@@ -1780,6 +1780,12 @@
 #overlay .ov-worst .ov-grade {
   margin-left: auto;
 }
+#overlay .ov-worst-gone {
+  color: var(--text-2);
+}
+#overlay .ov-rv-gone {
+  margin-bottom: 8px;
+}
 /* leak finder */
 #overlay .ov-leak-list {
   margin: 0 0 8px;

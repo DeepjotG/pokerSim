@@ -362,6 +362,93 @@ try {
     return `${fin.hands} hands, '${fin.title}'${watched ? ', watched to the end' : ''}`;
   });
 
+  await step(page, 'game over: no late results sheet after a take-back or New game; Watch to the end keeps the saved speed', async () => {
+    // seed 'bust1': the hero's jam on hand 1 is called and loses (found by simulation), five bots play on
+    const SETUP = { mode: 'sng', size: 6, structure: 'hyper', preset: 'mixed', seed: 'bust1', assist: 'clean', practiceSng: true };
+    const modalTitle = () => page.evaluate(() => document.querySelector('#modal-root .modal h2')?.textContent || '');
+    const jamAndBust = async () => {
+      check(await app.waitHero(page), 'no hero turn');
+      await page.evaluate(() => {
+        const c = window.pokerApp.controller;
+        window.__over = 0;
+        if (!window.__overHook) window.__overHook = c.on('gameOver', () => (window.__over = performance.now())) || true;
+        c.act({ type: 'allin' });
+      });
+      await page.waitForFunction(() => window.__over > 0, null, { timeout: 20000 });
+      const st = await page.evaluate(() => {
+        const s = window.pokerApp.controller.session;
+        return { over: s.over, hero: s.game.players[s.hero].stack, alive: s.game.players.filter((p) => p.stack > 0).length };
+      });
+      check(st.over && st.hero === 0 && st.alive >= 2, `the hero should bust on hand 1 with bots left: ${JSON.stringify(st)}`);
+    };
+    await app.start(page, SETUP, { speed: 'fast' });
+    // 1. a take-back right after the bust: the hand is live again, so no results sheet may cover it
+    await jamAndBust();
+    await page.keyboard.press('z');
+    await page.waitForFunction(() => window.pokerApp.controller.phase === 'hero' && !window.pokerApp.controller.session.over, null, { timeout: 3000 });
+    await page.waitForTimeout(2500);
+    check(!(await modalTitle()), `a results sheet opened over the hand that was taken back: '${await modalTitle()}'`);
+    check((await app.state(page)).phase === 'hero', 'the taken-back decision is no longer waiting');
+    // 2. New game right after the bust: the lobby opens, and no results sheet pops up over it
+    await jamAndBust();
+    await page.click('#dock .over-row button:has-text("New game")');
+    await page.waitForFunction(() => document.querySelector('#app').dataset.screen === 'lobby', null, { timeout: 3000 });
+    await page.waitForTimeout(2500);
+    check(!(await modalTitle()), `a results sheet opened over the lobby: '${await modalTitle()}'`);
+    check((await page.evaluate(() => document.querySelector('#app').dataset.screen)) === 'lobby', 'not in the lobby any more');
+    // 3. Watch to the end runs at Instant for that tournament only: nothing is saved, the next game has the chosen speed
+    await app.start(page, SETUP, { speed: 'fast' });
+    await jamAndBust();
+    await page.waitForSelector('#modal-root button:has-text("Watch to the end")', { timeout: 5000 });
+    await page.click('#modal-root button:has-text("Watch to the end")');
+    const during = await page.evaluate(() => ({ now: window.pokerApp.getSettings().speed, saved: JSON.parse(localStorage.getItem('pokersim.v2.settings') || '{}').speed }));
+    check(during.now === 'instant', `watching should run at Instant, is ${during.now}`);
+    check(during.saved === 'fast', `the saved speed changed to ${during.saved}`);
+    await page.waitForFunction(() => window.pokerApp.controller.session.places.length === 6 && !!document.querySelector('#modal-root .modal'), null, { timeout: 120000 });
+    await page.click('#modal-root button:has-text("Rematch")');
+    await page.waitForFunction(() => window.pokerApp.controller.session && window.pokerApp.controller.session.handsPlayed === 0 && !document.querySelector('#modal-root .modal'), null, { timeout: 5000 });
+    const after = await page.evaluate(() => ({ now: window.pokerApp.getSettings().speed, saved: JSON.parse(localStorage.getItem('pokersim.v2.settings') || '{}').speed, label: document.querySelector('#btn-speed')?.getAttribute('aria-label') || '' }));
+    check(after.now === 'fast' && after.saved === 'fast', `the rematch should run at the saved speed (fast): now ${after.now}, saved ${after.saved}`);
+    check(/Fast/.test(after.label), `the speed button says '${after.label}'`);
+    return `no late sheet (take-back, New game); watching ran at ${during.now}, rematch at ${after.now}`;
+  });
+
+  await step(page, 'hands no longer kept: plain text in Costliest decisions, a note in the Review', async () => {
+    await app.start(page, { mode: 'cash', size: 6, preset: 'mixed', seed: 'kept1', assist: 'clean', stacks: 'rebuy' }, { speed: 'instant' });
+    // jam the first decision of three hands (a blunder with most hands), then drop the first two hands from the
+    // history, as the 500-hand limit does in a long session
+    for (let h = 0; h < 3; h++) {
+      check(await app.waitHero(page), 'no hero turn');
+      const before = (await app.state(page)).hands;
+      await page.evaluate(() => window.pokerApp.controller.act({ type: 'allin' }));
+      await page.waitForFunction((b) => window.pokerApp.controller.session.handsPlayed > b, before, { timeout: 15000 });
+    }
+    const info = await page.evaluate(() => {
+      const c = window.pokerApp.controller;
+      const bad = c.decisions.filter((d) => d.grade && ['inaccuracy', 'mistake', 'blunder'].includes(d.grade.grade)).map((d) => d.handNumber);
+      const gone = c.session.history.splice(0, 2).map((r) => r.number);
+      return { bad, gone, kept: c.session.history.map((r) => r.number) };
+    });
+    check(info.bad.some((n) => info.gone.includes(n)), `no costly decision in the dropped hands: ${JSON.stringify(info)}`);
+    await page.evaluate(() => window.pokerApp.overlay.setTab('session', { open: true }));
+    await page.waitForSelector('#overlay .ov-worst li', { timeout: 5000 });
+    const rows = await page.evaluate(() => [...document.querySelectorAll('#overlay .ov-worst li')].map((li) => ({ text: li.firstElementChild.textContent, link: li.firstElementChild.tagName === 'BUTTON' })));
+    for (const r of rows) {
+      const n = Number((r.text.match(/#(\d+)/) || [])[1]);
+      if (info.gone.includes(n)) check(!r.link && /no longer kept/.test(r.text), `hand #${n} is gone but still a link: '${r.text}'`);
+      else check(r.link, `hand #${n} is kept but not a link: '${r.text}'`);
+    }
+    check(rows.some((r) => !r.link), `no dropped hand among the costliest decisions: ${JSON.stringify(rows)}`);
+    // the Review, asked for a hand that is gone, says so instead of silently showing another hand
+    await page.evaluate((n) => window.pokerApp.overlay.setTab('review', { hand: n, open: true }), info.gone[0]);
+    await page.waitForSelector('#overlay .ov-rv-gone', { timeout: 5000 });
+    const note = await page.evaluate(() => document.querySelector('#overlay .ov-rv-gone').textContent);
+    check(note.includes(`Hand #${info.gone[0]} is no longer kept`) && /Showing hand #\d+, the latest/.test(note), `review note: '${note}'`);
+    await cleanText(page, '#overlay', 'review of a dropped hand');
+    await page.evaluate(() => window.pokerApp.overlay.open(false));
+    return `${rows.filter((r) => !r.link).length} of ${rows.length} costliest are plain text; note: '${note}'`;
+  });
+
   await step(page, '20 push/fold drill decisions', async () => {
     await app.start(page, { mode: 'drill', drillLo: 5, drillHi: 12, seed: '', assist: 'clean' }, { speed: 'instant' });
     await page.waitForSelector('#drill:not([hidden]) .drill', { state: 'visible', timeout: 5000 });

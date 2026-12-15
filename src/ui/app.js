@@ -16,7 +16,7 @@ import { loadSettings, saveSettings, load, save, DEFAULT_SETTINGS } from './stor
 import { el, $, clear } from './dom.js';
 import { fmtNum, fmtSignedAmt, cardName, adviceActionText, gradeInfo } from './format.js';
 import { mountTable } from './table.js';
-import { mountControls } from './controls.js';
+import { mountControls, cleanBetPresets } from './controls.js';
 import { resolveKey, isTypingTarget } from './keys.js';
 import { mountToasts } from './toast.js';
 import { mountDialogs } from './dialogs.js';
@@ -63,14 +63,17 @@ function loadExtras() {
   const out = { ...EXTRA_DEFAULTS };
   for (const k of Object.keys(EXTRA_DEFAULTS)) {
     if (!Object.prototype.hasOwnProperty.call(saved, k)) continue;
-    if (saved[k] === null || EXTRA_DEFAULTS[k] === null || typeof saved[k] === typeof EXTRA_DEFAULTS[k]) out[k] = saved[k];
+    if (k === 'betPresets') out[k] = cleanBetPresets(saved[k]);
+    else if (typeof saved[k] === typeof EXTRA_DEFAULTS[k]) out[k] = saved[k]; // switches: only true or false
   }
   return out;
 }
 
-// `saved` is what the player chose (persisted); `settings` is what applies now. They only differ at a shared table,
-// where the room's rules and the training lock for players without the coach apply on top, never saved.
+// `saved` is what the player chose (persisted); `settings` is what applies now. They differ at a shared table,
+// where the room's rules and the training lock for players without the coach apply on top, and while a setting is
+// changed for the running game only (`temp`: Watch to the end runs at Instant). Neither is ever saved.
 let saved = { ...loadSettings(), ...loadExtras() };
+let temp = null;
 let settings = saved;
 
 function getSettings() {
@@ -98,7 +101,20 @@ function mpLocks() {
 }
 
 function effectiveSettings() {
-  return features.mp ? { ...saved, ...mpLocks() } : saved;
+  const base = features.mp ? { ...saved, ...mpLocks() } : saved;
+  return temp ? { ...base, ...temp } : base;
+}
+
+/** Change settings for the running game only: applied now, not saved, gone with the next game or the lobby. */
+function setTempSettings(patch) {
+  temp = patch && Object.keys(patch).length ? { ...(temp || {}), ...patch } : null;
+  refreshEffectiveSettings();
+}
+
+function clearTempSettings() {
+  if (!temp) return;
+  temp = null;
+  refreshEffectiveSettings();
 }
 
 function persist() {
@@ -112,6 +128,11 @@ function setSettings(patch = {}) {
   if (!patch || typeof patch !== 'object') return;
   const before = settings;
   saved = { ...saved, ...patch };
+  // a setting the player changes now is their choice: it replaces a for-this-game-only value
+  if (temp) {
+    temp = Object.fromEntries(Object.entries(temp).filter(([k]) => !(k in patch)));
+    if (!Object.keys(temp).length) temp = null;
+  }
   settings = effectiveSettings();
   persist();
   const changed = Object.keys(patch).filter((k) => before[k] !== settings[k]);
@@ -128,6 +149,7 @@ function refreshEffectiveSettings() {
 
 function resetSettings() {
   saved = { ...DEFAULT_SETTINGS, ...EXTRA_DEFAULTS };
+  temp = null;
   settings = effectiveSettings();
   persist();
   applySettings(Object.keys(settings));
@@ -433,7 +455,7 @@ function refreshTopbar(state = null) {
   const pl = btn.pause.querySelector('.tb-label');
   if (pl) pl.textContent = paused ? 'Resume' : features.mp ? 'Pause after hand' : 'Pause';
   btn.pause.title = paused ? 'Resume (P)' : features.mp ? 'Pause the table after this hand (P)' : 'Pause (P)';
-  const speedLabel = { realistic: 'Realistic', normal: 'Normal', fast: 'Fast', instant: 'Instant' }[settings.speed] || 'Normal';
+  const speedLabel = speedName(settings.speed);
   const sl = btn.speed.querySelector('.tb-label');
   if (sl) sl.textContent = speedLabel;
   btn.speed.title = `Speed: ${speedLabel} ([ slower, ] faster)`;
@@ -528,13 +550,18 @@ function togglePause() {
   controller.setPaused(!controller.paused);
 }
 
+const SPEED_NAMES = { realistic: 'Realistic', normal: 'Normal', fast: 'Fast', instant: 'Instant' };
+function speedName(v) {
+  return SPEED_NAMES[v] || 'Normal';
+}
+
 function changeSpeed(dir) {
   if (features.mp) return; // the room sets the speed
   const i = Math.max(0, SPEED_ORDER.indexOf(settings.speed));
   const next = SPEED_ORDER[Math.max(0, Math.min(SPEED_ORDER.length - 1, i + dir))];
   if (next === settings.speed) return;
   setSettings({ speed: next });
-  announce(`Speed: ${next}`);
+  announce(`Speed: ${speedName(next)}`);
 }
 
 function toggleSound() {
@@ -665,7 +692,7 @@ function buildMenu() {
         b.disabled = !has;
         b.querySelector('.mi-label').textContent = controller.paused ? 'Resume' : 'Pause';
       }
-      if (id === 'speed') b.querySelector('.mi-label').textContent = `Speed: ${settings.speed[0].toUpperCase()}${settings.speed.slice(1)}`;
+      if (id === 'speed') b.querySelector('.mi-label').textContent = `Speed: ${speedName(settings.speed)}`;
       if (id === 'sound') b.querySelector('.mi-label').textContent = settings.sound ? 'Sound: on' : 'Sound: off';
       if (id === 'hud') b.querySelector('.mi-label').textContent = settings.hud ? 'HUD layer: on' : 'HUD layer: off';
     }
@@ -738,6 +765,7 @@ function startGame(game) {
   dialogs.closeAll();
   cancelAutoDeal();
   clearTimeout(resultsTimer);
+  clearTempSettings();
   toasts.clear();
   currentGame = game;
   pausedForLobby = false;
@@ -845,6 +873,8 @@ function showLobby(prefill) {
   if (features.mp) return leaveTable();
   replay.close();
   cancelAutoDeal();
+  clearTimeout(resultsTimer); // a results sheet that was about to open belongs to the table, not the lobby
+  clearTempSettings();
   if (controller.session && !controller.session.over && !controller.paused) {
     controller.setPaused(true);
     pausedForLobby = true;
@@ -928,7 +958,7 @@ function watchToEnd() {
   if (!s || s.mode !== 'tournament') return;
   const alive = s.game.players.filter((p) => p.stack > 0).length;
   if (alive < 2) return;
-  setSettings({ speed: 'instant' });
+  setTempSettings({ speed: 'instant' }); // for this tournament only: the player's own speed is back with the next game
   try {
     controller.continueWithoutHero();
   } catch (err) {
@@ -1248,12 +1278,16 @@ controller.on('gameOver', guard((d) => {
   refreshTopbar();
   clearTimeout(resultsTimer);
   resultsTimer = setTimeout(guard(() => {
+    // still the finished game on screen? (a take-back or the lobby may have come in between)
+    const st = controller.tableState();
+    if (!(st && st.over) || appEl.dataset.screen !== 'table') return;
     if (!replay.isOpen() && !dialogs.isOpen()) showResults();
   }), settings.speed === 'instant' ? 150 : 1400);
 }, 'gameOver'));
 
 controller.on('restore', guard(({ state }) => {
   cancelAutoDeal();
+  clearTimeout(resultsTimer); // the game is live again: no results sheet for the state that was taken back
   heldGrades = heldGrades.filter((d) => d.index < controller.decisions.length); // taken-back decisions are gone
   if (!replay.isOpen()) table.reset(state);
   controls.render(state);

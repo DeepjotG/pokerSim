@@ -6,7 +6,7 @@
 // copy' open the custom bot builder (botbuilder.js).
 //
 // Interface used by app.js:
-//   mountLobby(root, { onStart, getSettings, setSettings, canResume?, onResume?, onOpenSettings? })
+//   mountLobby(root, { onStart, getSettings, canResume?, onResume?, onOpenSettings? })
 //     -> { show(prefill?), hide(), isOpen() }
 //   onStart({ session: <Session cfg>, settings: <settings patch>, label, setup })
 //   quickGame() -> the same game object for the last setup (store 'lastSetup'; first run: 6-max cash, 100 bb, Mixed
