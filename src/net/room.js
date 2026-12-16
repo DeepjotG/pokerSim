@@ -297,7 +297,7 @@ export class Room {
       options: { timer: this.options.timer, guestCoach: !!this.options.guestCoach, hideBotTypes: !!this.options.hideBotTypes, botSpeed: this.options.botSpeed, autoRebuy: !!this.options.autoRebuy },
       spectators: this._spectators(),
       seats: this.seats.map((st, i) => {
-        const o = { seat: i, kind: st.kind, name: st.kind === 'open' ? OPEN_NAME : st.name, connected: st.kind === 'bot' || st.connId !== null, sittingOut: !!st.sittingOut, away: !!st.away, leaving: !!st.vacate, waitingForBB: !!(st.owesBlind && !st.sittingOut && !st.vacate && (st.reserved > 0 || st.pendingJoin)) };
+        const o = { seat: i, kind: st.kind, name: st.kind === 'open' ? OPEN_NAME : st.name, connected: st.kind === 'bot' || st.connId !== null, ...this._standing(i), leaving: !!st.vacate };
         if (st.kind === 'bot' && !hide && st.def) Object.assign(o, { botId: st.def.id, avatar: st.def.avatar, short: st.def.short, style: st.def.style, tier: st.def.tier });
         return o;
       }),
@@ -545,7 +545,29 @@ export class Room {
   }
 
   _seatMeta() {
-    return this.seats.map((st) => ({ human: isPerson(st), connected: st.kind === 'bot' || st.connId !== null, sittingOut: !!st.sittingOut, away: !!st.away, open: st.kind === 'open', leaving: !!st.vacate, reserved: st.reserved || 0, waitingForBB: !!(st.owesBlind && !st.sittingOut && !st.vacate && (st.reserved > 0 || st.pendingJoin)) }));
+    return this.seats.map((st, i) => ({ human: isPerson(st), connected: st.kind === 'bot' || st.connId !== null, ...this._standing(i), open: st.kind === 'open', leaving: !!st.vacate, reserved: st.reserved || 0 }));
+  }
+
+  /**
+   * Is seat i still taking part in a running game? Not once the game is over, and not after a Sit & Go has knocked
+   * it out: from the end of that hand, when the table is told (not earlier: a seat tag that changes while the last
+   * hand is still being shown would give its result away).
+   */
+  _inGame(i) {
+    if (this.over) return false;
+    const s = this.session;
+    return !(s && this.mode === 'tournament' && s.places.some((p) => p.seat === i && p.hand <= this._endedHand));
+  }
+
+  /**
+   * What everyone is told about how seat i stands: sitting out, away, waiting for the big blind. These only mean
+   * something for a seat that is still in a running game, so for any other seat they are never told: a player who is
+   * out, or whose game is over, has nothing to come back to (no "Away" tag, no "I'm back").
+   */
+  _standing(i) {
+    const st = this.seats[i];
+    const on = this._inGame(i);
+    return { sittingOut: on && !!st.sittingOut, away: on && !!st.away, waitingForBB: on && !!(st.owesBlind && !st.sittingOut && !st.vacate && (st.reserved > 0 || st.pendingJoin)) };
   }
 
   _phaseFor(seat) {
@@ -691,7 +713,7 @@ export class Room {
     this._welcome(c);
     this._sync(c);
     this._broadcastInfo();
-    if (wasAway && !st.sittingOut) this._toast(`${st.name} is back`);
+    if (wasAway && !st.sittingOut && this._inGame(i)) this._toast(`${st.name} is back`); // back to playing: not for a seat that is out
     this._reissueTurn(i); // their turn: yourTurn again (same turn id, same clock)
     this._maybeResume();
   }
@@ -1375,25 +1397,42 @@ export class Room {
   _onHandOver() {
     const s = this.session;
     if (!s || !s.hand || this.over) return;
+    if (this.mode === 'cash' && s.over) s.over = false; // cash ends only when the host ends it
+    const gap = this._endHand();
+    if (gap === null) return;
+    if (s.over) return this._gameOver(false);
+    if (this.paused) return;
+    this._setTimer(() => this._deal(), gap);
+  }
+
+  /**
+   * Tell everyone how the finished hand on the table ended, once: its record and final state, and who it knocked
+   * out. Returns the pause before the next deal (ms), or null when this hand's end was already told.
+   */
+  _endHand() {
+    const s = this.session;
     const num = s.hand.number;
-    if (this._endedHand === num) return;
+    if (this._endedHand === num) return null;
     this._endedHand = num;
     this.turn = null;
     const record = s.history[s.history.length - 1];
     const cache = new Map();
-    if (this.mode === 'cash' && s.over) s.over = false; // cash ends only when the host ends it
     const showdown = !!(s.hand.result && s.hand.result.showdown);
     const gap = (TIMING.HAND_END_MS + (showdown ? TIMING.SHOWDOWN_EXTRA_MS : 0)) * this.pace;
     const nextIn = s.over || this.paused ? null : gap; // ms until the next deal (null: paused or over)
     const places = this._places();
     if (record && record.number === num) this._broadcast((c) => ({ t: 'handEnd', record: recordFor(record, c.seat), state: this._stateFor(c, cache), places, nextIn }));
-    for (const p of s.places.filter((x) => x.hand === num && x.place > 1)) {
+    const out = s.places.filter((x) => x.hand === num && x.place > 1);
+    for (const p of out) {
       const text = `${s.game.players[p.seat].name} finished ${p.tied ? 'tied for ' : ''}${ordinal(p.place)}`;
       this._broadcast((c) => ({ t: 'toast', kind: c.seat === p.seat ? 'bad' : 'info', text }));
     }
-    if (s.over) return this._gameOver(false);
-    if (this.paused) return;
-    this._setTimer(() => this._deal(), gap);
+    // a knocked-out seat is out, not away: nothing is played for it any more. The room info everyone holds said
+    // "away" until now (_standing), so it is sent again
+    const wereAway = out.map((p) => this.seats[p.seat]).filter((st) => st.away);
+    for (const st of wereAway) st.away = false;
+    if (wereAway.length && !this.over) this._broadcastInfo();
+    return gap;
   }
 
   /** Finishing places so far (Sit & Go eliminations; empty for cash): public. */
@@ -1410,7 +1449,14 @@ export class Room {
     this.waiting = false;
     this._clearAllTimers();
     this.turn = null;
-    if (this.session) this.session.over = true;
+    const s = this.session;
+    if (s) {
+      s.over = true;
+      // Ended while the last hand's end was still being shown (its timer went with the others): that hand stands, its
+      // chips are awarded, so its end is told first. Without it no client has the hand's record, and each would wait
+      // for the end of a hand it saw finish and never show the game as over.
+      if (s.hand && s.isHandOver()) this._endHand();
+    }
     this.standings = this._computeStandings();
     this._broadcast(() => ({ t: 'gameOver', standings: this.standings, ended: this.ended }));
     this._broadcastInfo(); // bot types are revealed now

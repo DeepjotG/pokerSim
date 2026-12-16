@@ -1258,8 +1258,7 @@ controller.on('handEnd', guard(({ record, state }) => {
     if (uniq.length) announce(`${uniq.map((w) => nameOf(state, w)).join(' and ')} ${uniq.length > 1 ? 'split the pot' : uniq[0] === state.heroSeat ? 'win' : 'wins'} ${amtWords(r.won[uniq[0]] || 0, state)}.`);
   }
   if (features.mp) {
-    const nextIn = controller.nextDealAt ? Math.max(0, controller.nextDealAt - performance.now()) : null;
-    controls.setCountdown(nextIn, controller.serverPaused ? (features.host ? 'Paused: press P to resume.' : 'The host paused the game: the next hand waits.') : controller.info && controller.info.waiting ? 'Waiting for players: the next hand starts when 2 can play.' : nextIn ? `Next hand in ${Math.max(1, Math.round(nextIn / 1000))} s` : 'Next hand in a moment.');
+    // the room deals: the dock's own line says when (or that the table is paused or waits for players), see controls.js
     if (features.coach) {
       const bad = controller.decisions.some((d) => d.handNumber === state.handNumber && d.grade && ['mistake', 'blunder'].includes(d.grade.grade));
       if (bad && settings.autoReviewOnMistake && overlay) openTab('review', { hand: state.handNumber });
@@ -1670,20 +1669,20 @@ function myRoomSeat() {
   return info && i >= 0 ? info.seats[i] || null : null;
 }
 
+// Sitting out and coming back are announced only when the request went out: while the connection is down
+// controller.sitOut() sends nothing, says so in a toast and returns false.
 function toggleSitOut() {
   const me = myRoomSeat();
-  if (!me || roomClosed) return;
+  if (!me || roomClosed || controller.info.over) return;
   if (me.sittingOut || me.away) return imBack();
-  controller.sitOut(true);
-  announce('You sit out from the next hand.');
+  if (controller.sitOut(true)) announce('You sit out from the next hand.');
 }
 
 /** Back from sitting out (cash) or from away (the clock ran out twice): the player plays their own hands again. */
 function imBack() {
   const me = myRoomSeat();
   if (!me || roomClosed || !(me.sittingOut || me.away)) return;
-  controller.sitOut(false);
-  announce(me.sittingOut ? 'You will be dealt in again.' : 'You are back: you play your own hands again.');
+  if (controller.sitOut(false)) announce(me.sittingOut ? 'You will be dealt in again.' : 'You are back: you play your own hands again.');
 }
 
 /** Watching: take an open seat (with the name used last time, or one typed now). */

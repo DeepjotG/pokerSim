@@ -1,6 +1,6 @@
 // Multiplayer end-to-end check in headless Chromium: a host creates a table from the lobby, two friends join from
 // the invite code (one on a phone), the host starts, everyone plays real hands with the dock buttons, then a guest
-// leaves and the host ends the game.
+// leaves, another sits down during a hand and the host ends the game; last, two friends play heads-up without bots.
 //
 // What it proves:
 //   - guests get a plain poker table: no Coach & Stats, HUD, hint, hand-strength label, equity badges, glance line,
@@ -12,6 +12,8 @@
 //   - a friend at a table the host closes before its first hand is told so, once;
 //   - hosting and keeping a seat work when the browser cannot save site data, and the seat token is in no address,
 //     title, history entry, console line or friend's page;
+//   - a player who sits out, is away, has just sat down, or whose table waits or is over reads the same true thing
+//     in the action bar, the strip, the seat tag and the menu, and "I'm back" says so when it could not be sent;
 //   - no console or page errors, and no visible 'NaN', 'undefined' or 'null'.
 //
 // Usage: npm run test:mp       SHOTS=/some/dir npm run test:mp   also saves screenshots.
@@ -129,10 +131,82 @@ async function visibleText(page) {
   return page.evaluate(() => document.body.innerText);
 }
 
+/** Answer the pending turn at once without the dock (check, else call): for when a dialog covers the buttons. */
+const actNow = (page) => page.evaluate(() => {
+  const c = window.pokerApp && window.pokerApp.controller;
+  const st = c && c.tableState();
+  if (st && st.phase === 'hero' && st.legal) c.act(st.legal.canCheck ? { type: 'check' } : { type: 'call' });
+});
+
+/** Keep the hands going with the dock buttons (check or call) until `until()` holds. */
+async function playOn(pages, until, ms, what) {
+  const deadline = Date.now() + ms;
+  while (!(await until())) {
+    check(Date.now() < deadline, what);
+    for (const p of pages) await actIfTurn(p, 0);
+    await pages[0].waitForTimeout(120);
+  }
+}
+
+/** Where a player stands, as their page says it: the action bar's row and line, the strip, the tag on their own seat. */
+const standing = (page) => page.evaluate(() => {
+  const shown = (n) => !!n && !n.hidden && n.offsetParent !== null;
+  const text = (sel) => {
+    const n = document.querySelector(sel);
+    return shown(n) ? n.textContent.trim() : '';
+  };
+  const c = window.pokerApp.controller;
+  const st = c.tableState();
+  const me = st && st.heroSeat >= 0 ? st.seats[st.heroSeat] : null;
+  return {
+    row: document.querySelector('#dock').dataset.mode,
+    back: shown(document.querySelector('#im-back')),
+    note: text('.away-row .dock-status') || text('.folded-row .dock-status'),
+    next: text('.between-row .mp-next'),
+    strip: text('.dock-strip .hl-made'),
+    tag: text('#table .seat.hero .s-badge'),
+    buttons: [...document.querySelectorAll('#dock .dock-row button')].filter(shown).map((b) => b.textContent.trim()),
+    stack: me ? me.stack : null,
+    inHand: !!(me && me.inHand),
+  };
+});
+
+/** The label of the menu's Sit out / I'm back item, or null when the menu does not offer it. */
+async function sitOutItem(page) {
+  await page.click('#btn-menu');
+  const label = await page.evaluate(() => {
+    const b = document.querySelector('#app-menu [data-id="sitout"]');
+    return b && !b.hidden && b.offsetParent !== null ? b.querySelector('.mi-label').textContent : null;
+  });
+  await page.keyboard.press('Escape');
+  return label;
+}
+
+const toastTexts = (page) => page.evaluate(() => [...document.querySelectorAll('#toasts .toast-text')].map((t) => t.textContent.trim()));
+
+/** Lets a check take the page's connection down and keep it down: window.__net.down() / up() (call before goto). */
+const netSwitch = (page) => page.addInitScript(() => {
+  const Real = window.WebSocket;
+  const net = (window.__net = { offline: false, sockets: [] });
+  window.WebSocket = class extends Real {
+    constructor(...a) {
+      if (net.offline) throw new Error('offline (test)');
+      super(...a);
+      net.sockets.push(this);
+    }
+  };
+  net.down = () => {
+    net.offline = true;
+    for (const s of net.sockets.splice(0)) s.close();
+  };
+  net.up = () => (net.offline = false);
+});
+
 async function main() {
   const server = await startServer(PORT, { host: '127.0.0.1' });
   const browser = await chromium.launch();
   let host, ann, bob;
+  let cy = null; // a friend who sits down later, while a hand is running
   let code = '';
   try {
     host = await newPlayer(browser, { tag: 'host', width: 1280, height: 800, theme: 'dark', guest: false });
@@ -404,20 +478,147 @@ async function main() {
       await host.waitForFunction(() => window.pokerApp.controller.info.seats.some((s) => s.leaving || (s.kind === 'open' && !s.name.includes('Bob'))), null, { timeout: 5000 });
     });
 
-    await step('host ends the game: results for everyone', async () => {
+    await step('Cy sits down during a hand: she reads that she waits for the big blind, not "out of chips"', async () => {
+      cy = await newPlayer(browser, { tag: 'cy', width: 1024, height: 768, theme: 'light', guest: true });
+      // Bob's seat opens when the hand he left in is over
+      await playOn([host, ann], () => host.evaluate(() => window.pokerApp.controller.info.seats.some((s) => s.kind === 'open')), 60_000, 'Bob’s seat did not open');
+      await cy.goto(`${BASE}/?room=${code}`);
+      await cy.waitForSelector('#mp-name');
+      await cy.fill('#mp-name', 'Cy');
+      // the host is thinking about a decision (15 s clock): the hand cannot end while she takes the seat
+      await playOn([ann], async () => (await phase(host)) === 'hero', 60_000, 'no turn for the host');
+      await cy.click('#mp-take-seat');
+      await cy.waitForFunction(() => window.pokerApp && window.pokerApp.mp && window.pokerApp.mp.you.seat >= 0 && window.pokerApp.controller.tableState() !== null, null, { timeout: 10_000 });
+      await cy.waitForSelector('#dock[data-mode="folded"]', { timeout: 5000 });
+      const s = await standing(cy);
+      await shot(cy, 'cy-just-seated');
+      // (her buy-in is taken when the hand she sat down in is over: until then she has no chips on the table)
+      check(s.stack === 0 && !s.inHand, `the hand she sat down in was over before her page was up (run the check again): ${JSON.stringify(s)}`);
+      check(s.note === 'You are dealt in when the big blind reaches you.', `the action bar of a newly seated player: "${s.note}"`);
+      check(s.strip === 'Waiting for the big blind' && s.tag === 'Waits for BB', `strip "${s.strip}", tag "${s.tag}"`);
+      check((await sitOutItem(cy)) === 'Sit out', 'her menu offers Sit out');
+      return `"${s.note}"`;
+    });
+
+    await step('host ends the game: results for everyone, nobody is left sitting out', async () => {
+      const table = server.mp.rooms.get(code);
+      const players = [host, ann, cy].filter(Boolean);
+      // Ann sits out again: she is the one who would keep a stale "I'm back"
+      await ann.click('#btn-menu');
+      await ann.click('#app-menu [data-id="sitout"]');
+      await playOn(players, () => ann.locator('#im-back').isVisible(), 60_000, 'no "I’m back" for Ann within 60 s');
       await host.click('#btn-menu');
       await host.click('#app-menu [data-id="end"]');
       await host.waitForSelector('.modal.confirm .btn.danger', { timeout: 3000 });
-      await host.click('.modal.confirm .btn.danger');
-      for (const p of [host, ann]) await p.waitForSelector('.modal.results', { timeout: 8000 });
+      // best effort: confirm while the end of a hand is being shown (finished on the server, its end not sent yet)
+      // (a showdown: the longest such moment; pressed in the page, as a real click from here takes too long to land)
+      const beingShown = () => !!table.session.hand && table.session.isHandOver() && table._endedHand !== table.session.hand.number && !!table.session.hand.result.showdown;
+      const deadline = Date.now() + 25_000;
+      while (!beingShown() && Date.now() < deadline) for (const p of players) await actNow(p);
+      const during = beingShown();
+      await host.evaluate(() => document.querySelector('.modal.confirm .btn.danger').click());
+      for (const p of [host, ann]) await p.waitForSelector('.modal.results', { timeout: 12_000 });
       const hostTitle = await host.textContent('.modal.results h2');
       const annRows = await ann.locator('.modal.results table.standings tbody tr').count();
       check(/Game over/.test(hostTitle), `host title: ${hostTitle}`);
       check(annRows >= 4, `Ann's standings have ${annRows} rows`);
       check((await ann.locator('.modal.results .tile-label:text("Accuracy")').count()) === 0, 'no accuracy tile for a guest');
+      // the game is over on every page: the game-over row, no "I'm back", no tag for a standing that no longer exists
+      for (const [p, tag] of [
+        [host, 'host'],
+        [ann, 'ann'],
+      ]) {
+        const s = await standing(p);
+        check(s.row === 'over' && !s.back && s.buttons.includes('Results') && s.buttons.includes('Leave table'), `${tag}'s action bar after the end: ${JSON.stringify(s)}`);
+        check(s.tag === '', `${tag}'s seat tag after the end: "${s.tag}"`);
+      }
+      const offered = await ann.evaluate(() => {
+        const b = document.querySelector('#app-menu [data-id="sitout"]');
+        return !!b && !b.hidden;
+      });
+      check(!offered, 'Ann’s menu still offers "I’m back" after the end');
       await shot(host, 'host-results');
       await shot(ann, 'ann-results');
-      return `${annRows} players in the standings`;
+      return `${annRows} players in the standings; ended ${during ? 'while a hand’s end was being shown' : 'between two hands or during a hand'}`;
+    });
+
+    // (after the end of the game at the main table: its players do not act while this step runs, and a clock that
+    // runs out twice there would sit them out)
+    await step('two friends, no bots: sitting out stops the table, both are told, and "I’m back" works (also after a lost connection)', async () => {
+      const dan = await newPlayer(browser, { tag: 'dan', width: 1100, height: 760, theme: 'dark', guest: false });
+      const eve = await newPlayer(browser, { tag: 'eve', width: 1000, height: 720, theme: 'light', guest: true });
+      try {
+        await netSwitch(dan);
+        await dan.goto(`${BASE}/`);
+        await dan.waitForSelector('.lb-sec-friends');
+        await dan.click('[data-mode="hu"]');
+        await dan.click('.lb-host-wrap > summary');
+        await dan.fill('#mp-host-name', 'Dan');
+        await dan.click('.lb-sec-friends [aria-label="Seats for friends"] .lb-seg-opt[data-value="1"]');
+        await dan.click('.lb-sec-friends [aria-label="Action timer"] .lb-seg-opt[data-value="15"]');
+        await dan.click('#mp-create'); // (no bot speed: there are no bots)
+        await dan.waitForURL(/\?room=[A-Z0-9]{6}$/, { timeout: 8000 });
+        const table = new URL(dan.url()).searchParams.get('room');
+        await dan.waitForSelector('#mp-wait:not([hidden])');
+        await eve.goto(`${BASE}/?room=${table}`);
+        await eve.waitForSelector('#mp-name');
+        await eve.fill('#mp-name', 'Eve');
+        await eve.click('#mp-take-seat');
+        await dan.waitForFunction(() => document.querySelectorAll('.mp-seat[data-kind="human"]').length === 1, null, { timeout: 5000 });
+        await dan.click('#mp-start');
+        for (const p of [dan, eve]) await p.waitForFunction(() => window.pokerApp.controller.tableState() !== null, null, { timeout: 10000 });
+        const both = [dan, eve];
+        const info = (page) => page.evaluate(() => {
+          const c = window.pokerApp.controller;
+          return { me: c.info.seats[c.you.seat], waiting: c.info.waiting, hand: c.tableState().handNumber, phase: c.phase };
+        });
+        // a hand both check down; when its end is shown Dan picks Sit out (he did not fold it)
+        await playOn(both, async () => (await info(dan)).phase === 'handOver', 60_000, 'the first hand did not end');
+        check((await sitOutItem(dan)) === 'Sit out', 'the menu offers Sit out');
+        await dan.click('#btn-menu');
+        await dan.click('#app-menu [data-id="sitout"]');
+        // (if the next hand was dealt before the room heard him, he plays that one first)
+        await playOn(both, () => dan.locator('#im-back').isVisible(), 60_000, 'Dan sits out after a hand he did not fold: no "I’m back" in the action bar');
+        const hand = (await info(dan)).hand;
+        const out = await standing(dan);
+        check(out.row === 'away' && out.note === 'You are sitting out: no cards until you are back.', `Dan's bar: ${JSON.stringify(out)}`);
+        check(out.tag === 'Sitting out', `Dan's own seat tag: "${out.tag}"`);
+        check((await sitOutItem(dan)) === 'I’m back', 'the menu offers the way back too');
+        // the friend who is still there is told why no hand comes
+        await eve.waitForFunction(() => /^Waiting for players/.test(document.querySelector('.between-row .mp-next').textContent), null, { timeout: 15_000 }).catch(() => {});
+        const left = await standing(eve);
+        check(left.row === 'between' && left.next === 'Waiting for players: the next hand starts when 2 can play.', `Eve's bar while the table waits: ${JSON.stringify(left)}`);
+        const danSeat = await dan.evaluate(() => window.pokerApp.controller.you.seat);
+        check((await eve.textContent(`#table .seat[data-seat="${danSeat}"] .s-badge`)) === 'Sitting out', 'Eve sees no "Sitting out" tag on Dan');
+        check((await info(dan)).waiting && (await info(dan)).hand === hand, 'the table did not wait');
+        await shot(dan, 'dan-sitting-out-waiting');
+        await shot(eve, 'eve-waiting');
+
+        // the connection drops: "I'm back" cannot be sent, and says so instead of announcing that it worked
+        await dan.evaluate(() => window.__net.down());
+        await dan.click('#im-back');
+        await dan.waitForFunction(() => [...document.querySelectorAll('#toasts .toast-text')].some((t) => /^Not connected/.test(t.textContent)), null, { timeout: 3000 }).catch(() => {});
+        const told = await toastTexts(dan);
+        check(told.includes('Not connected: try again in a moment.'), `no message about the lost press: ${JSON.stringify(told)}`);
+        await dan.waitForTimeout(700); // the screen-reader line is written 450 ms after an announcement
+        const said = await dan.textContent('#sr-live');
+        check(!/dealt in again|You are back/.test(said), `the screen-reader line says it worked: "${said}"`);
+        check(await dan.locator('#im-back').isVisible(), 'the button is gone although nothing was sent');
+        await dan.evaluate(() => window.__net.up());
+        await dan.waitForFunction(() => window.pokerApp.controller.net.status === 'connected', null, { timeout: 20_000 });
+        check((await info(dan)).me.sittingOut && (await standing(dan)).back, 'after reconnecting he still sits out, with the button');
+        // connected again: one press, the room hears it, the table deals
+        const heard = dan.waitForFunction(() => /You will be dealt in again\./.test(document.querySelector('#sr-live').textContent), null, { timeout: 5000 }).then(() => true, () => false);
+        await dan.click('#im-back');
+        check(await heard, 'the press that went out was not announced ("You will be dealt in again.")');
+        await dan.waitForSelector('#im-back', { state: 'hidden', timeout: 5000 });
+        await playOn(both, async () => (await info(dan)).hand > hand && (await standing(dan)).inHand, 30_000, 'no new hand with Dan after "I’m back"');
+        check(!/Waiting/.test((await standing(eve)).next), 'Eve still reads "Waiting for players" after the next hand started');
+        return `hand ${hand}: Dan "${out.note}", Eve "${left.next}"`;
+      } finally {
+        await dan.context().close().catch(() => {});
+        await eve.context().close().catch(() => {});
+      }
     });
 
     /** Lobby > Host a table for friends > Create table; resolves with the table code once the waiting room shows. */
@@ -439,7 +640,6 @@ async function main() {
       await page.click('#mp-take-seat');
       await page.waitForSelector('#mp-wait:not([hidden])');
     };
-    const toastTexts = (page) => page.evaluate(() => [...document.querySelectorAll('#toasts .toast .toast-text')].map((t) => t.textContent));
 
     await step('host closes a table before its first hand: a seated friend is told, once', async () => {
       const sam = await newPlayer(browser, { tag: 'host2', width: 1280, height: 800, theme: 'dark', guest: false });

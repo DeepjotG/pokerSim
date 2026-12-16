@@ -6,8 +6,9 @@
 // Push/fold drill against a jam-or-fold bot (catalogue params.pushFoldBB >= the effective stack, read through
 // bridge.getBot): only Fold / All-in first in, or Fold / Call facing the jam; one press, no sizing row.
 //
-// Multiplayer (features.mp): no take-backs, skips or Next hand (the server deals), the between-hands bar shows the
-// server's countdown, and watchers get Take a seat / Leave. Without the coach (features.coach false) the Hint, the
+// Multiplayer (features.mp): no take-backs, skips or Next hand (the server deals), the between-hands bar says what
+// the room is doing (the countdown to its next deal, paused, waiting for players), a player who is away or sitting
+// out gets I'm back, and watchers get Take a seat / Leave. Without the coach (features.coach false) the Hint, the
 // glance line and Review are not part of the page at all.
 // API: mountControls(root, { controller, getSettings, setSettings, features, actions }) -> {
 //   render(state), heroTurn(view, legal), advice(advice, seat), graded(decision), handEnd(state, record),
@@ -93,6 +94,74 @@ export function presetTo(ctx, p) {
     default:
       return Math.round(p * ctx.currentBet);
   }
+}
+
+// ------------------------------------------------------------------ what the dock shows (pure)
+// st is a table state as the UI may show it (shownState): it has no result before the table has shown it.
+
+/** The hand on the table is over and its end has been shown. */
+const handShown = (st) => !!st.result || st.phase === 'handOver';
+
+/**
+ * The player holds cards in a hand that is still being played. heroInHand alone is not that: a finished hand stays
+ * on the table until the next deal, which a waiting or paused table may not make for a long time.
+ */
+const heroPlaying = (st) => !!st.heroInHand && !handShown(st);
+
+/**
+ * A shared table: the server plays this player's hands (away: check or fold) or deals them out (sitting out)
+ * until they say they are back. A player who sat out during a hand still plays that hand first.
+ */
+export function heroOut(st) {
+  const hero = st && st.heroSeat >= 0 ? st.seats[st.heroSeat] : null;
+  if (!hero || st.over) return false;
+  return !!(hero.away || (hero.sittingOut && !heroPlaying(st)));
+}
+
+/** The dock row for a table state. shared: a multiplayer table. */
+export function dockMode(st, { shared = false, replay = false } = {}) {
+  if (!st) return 'idle';
+  if (replay) return 'replay';
+  if (st.spectating) return 'spectator';
+  if (st.over && (st.phase === 'gameOver' || st.result)) return 'over';
+  if (st.phase === 'hero' && st.legal) return 'act';
+  if (shared && heroOut(st)) return 'away';
+  if (st.result || st.phase === 'handOver' || st.settled === false) return 'between';
+  if (st.heroInHand) return 'pre';
+  return 'folded';
+}
+
+/** The folded row's line: why the player has no cards to play in the hand on the table. */
+export function foldedNote(st, { shared = false } = {}) {
+  const me = st.heroSeat >= 0 ? st.seats[st.heroSeat] : null;
+  if (shared && me && !me.inHand) {
+    // seated, not dealt in. Waiting for the big blind is asked before "no chips": a friend who just sat down has
+    // none on the table yet (the room takes the buy-in between two hands)
+    if (me.waitingForBB) return 'You are dealt in when the big blind reaches you.';
+    if (me.stack > 0) return 'You are dealt in from the next hand.';
+  }
+  if (me && me.stack <= 0 && !me.inHand) return 'You are out of chips.';
+  return 'You folded. The hand plays on.';
+}
+
+/** The away row's line (heroOut): what the room does for the player until they are back. */
+export function awayNote(st) {
+  const me = st.seats[st.heroSeat];
+  if (me.away && heroPlaying(st)) return 'You are away: your hand is checked or folded for you.';
+  return me.sittingOut ? 'You are sitting out: no cards until you are back.' : 'You are away: your hands are checked or folded for you.';
+}
+
+/**
+ * A shared table deals by itself. What the bar says between two hands: { text, ms } (ms > 0: the countdown ring runs
+ * that long). left = ms until the room's next deal (null: not known, as after a reload). It depends on what the room
+ * says now, not on what was known when the hand ended: a table learns that it waits for players only when its
+ * next deal fails.
+ */
+export function nextDealNote({ paused = false, waiting = false, host = false, left = null } = {}) {
+  if (paused) return { text: host ? 'Paused: press P to resume.' : 'The host paused the game: the next hand waits.', ms: 0 };
+  if (waiting) return { text: 'Waiting for players: the next hand starts when 2 can play.', ms: 0 };
+  if (left > 0) return { text: `Next hand in ${Math.max(1, Math.round(left / 1000))} s`, ms: left };
+  return { text: 'Next hand in a moment.', ms: 0 };
 }
 
 // ------------------------------------------------------------------ icons
@@ -210,9 +279,9 @@ export function mountControls(root, { controller, getSettings, setSettings, feat
   const betweenRow = el('div.dock-row.between-row', { hidden: true }, bRetry, bReview, dealNext);
 
   // ---- folded / waiting for the hand to finish
-  const foldedNote = el('div.dock-status.span-2');
+  const foldedEl = el('div.dock-status.span-2');
   const bSkipHand = el('button.wide-btn.primary#skip-hand', { type: 'button', onclick: swapGuarded(() => call('skip')) }, el('span', { html: ICON.skip }), 'Skip hand', el('kbd.hint', {}, 'S'));
-  const foldedRow = el('div.dock-row.folded-row', { hidden: true }, foldedNote, bSkipHand);
+  const foldedRow = el('div.dock-row.folded-row', { hidden: true }, foldedEl, bSkipHand);
 
   // ---- spectator
   const spPause = el('button.wide-btn#spec-pause', { type: 'button', onclick: swapGuarded(() => call('togglePause')) });
@@ -228,9 +297,9 @@ export function mountControls(root, { controller, getSettings, setSettings, feat
 
   const replayRow = el('div.dock-row.replay-row', { hidden: true });
   // ---- a shared table: sitting out, or away (the clock ran out twice): one press brings the player back
-  const awayNote = el('div.dock-status.span-2');
+  const awayEl = el('div.dock-status.span-2');
   const bBack = el('button.wide-btn.primary#im-back', { type: 'button', onclick: swapGuarded(() => call('imBack')) }, 'I’m back');
-  const awayRow = el('div.dock-row.away-row', { hidden: true }, awayNote, bBack);
+  const awayRow = el('div.dock-row.away-row', { hidden: true }, awayEl, bBack);
   const main = el('div.dock-main', {}, upper, actRow, preRow, betweenRow, foldedRow, spectRow, overRow, replayRow, awayRow);
   for (const r of [actRow, preRow, betweenRow, foldedRow, spectRow, overRow, replayRow, awayRow]) r.style.gridArea = '2 / 1';
   clear(root).append(strip, main);
@@ -244,7 +313,7 @@ export function mountControls(root, { controller, getSettings, setSettings, feat
     for (const b of [btnUndo, psUndo, btnSkip, bRetry, bSkipHand, spPause, spCards, spSkip]) b.remove();
     dealNext.replaceWith(mpNext);
     mpNext.prepend(cd);
-    foldedNote.classList.add('span-3');
+    foldedEl.classList.add('span-3');
     spectRow.append(spNote, spTake, spLeave);
     clear(ovNew).append(el('span', { html: ICON.plus }), 'Leave table');
   }
@@ -272,6 +341,7 @@ export function mountControls(root, { controller, getSettings, setSettings, feat
   let lastGradeExact = false; // graded against the heads-up jam/fold Nash solution (exact): no 'est.'
   let replayNode = null;
   let decisionSeq = 0;
+  let ringFor = null; // a shared table: the deal the countdown ring is running for (controller.nextDealAt)
 
   const bbOf = () => (state && state.bigBlind) || (view && view.bigBlind) || 2;
   const U = () => ({ bb: bbOf(), units: S().units || 'bb' });
@@ -346,27 +416,7 @@ export function mountControls(root, { controller, getSettings, setSettings, feat
     if (prev !== m) paintUpper();
   }
 
-  function modeFor(st) {
-    if (!st) return 'idle';
-    if (replayNode) return 'replay';
-    if (st.spectating) return 'spectator';
-    if (st.over && (st.phase === 'gameOver' || st.result)) return 'over';
-    if (st.phase === 'hero' && st.legal) return 'act';
-    if (heroOut(st)) return 'away';
-    if (st.result || st.phase === 'handOver' || st.settled === false) return 'between';
-    if (st.heroInHand) return 'pre';
-    return 'folded';
-  }
-
-  /**
-   * A shared table: the server plays this player's hands (away: check or fold) or deals them out (sitting out)
-   * until they say they are back. A player who sat out during a hand still plays that hand first.
-   */
-  function heroOut(st) {
-    const hero = shared && st && st.heroSeat >= 0 ? st.seats[st.heroSeat] : null;
-    if (!hero || st.over) return false;
-    return !!(hero.away || (hero.sittingOut && !st.heroInHand));
-  }
+  const modeFor = (st) => dockMode(st, { shared, replay: !!replayNode });
 
   // ------------------------------------------------------------------ hero strip
 
@@ -988,16 +1038,10 @@ export function mountControls(root, { controller, getSettings, setSettings, feat
     if (m === 'pre') paintPre();
     else preCall = m === 'pre' ? preCall : null;
     if (m === 'folded') {
-      const me = st.heroSeat >= 0 ? st.seats[st.heroSeat] : null;
-      const notDealt = shared && me && !me.inHand && me.stack > 0;
-      const text = me && me.stack <= 0 && !me.inHand ? 'You are out of chips.' : notDealt ? (me.waitingForBB ? 'You are dealt in when the big blind reaches you.' : 'You are dealt in from the next hand.') : 'You folded. The hand plays on.';
-      clear(foldedNote).append(el('span', {}, text));
+      clear(foldedEl).append(el('span', {}, foldedNote(st, { shared })));
       bSkipHand.disabled = false;
     }
-    if (m === 'away') {
-      const me = st.seats[st.heroSeat];
-      awayNote.textContent = me.away && st.heroInHand ? 'You are away: your hand is checked or folded for you.' : me.sittingOut ? 'You are sitting out: no cards until you are back.' : 'You are away: your hands are checked or folded for you.';
-    }
+    if (m === 'away') awayEl.textContent = awayNote(st);
     if (m === 'spectator') paintSpectator();
     if (m === 'between') {
       dealNext.disabled = !(st.phase === 'handOver');
@@ -1005,9 +1049,42 @@ export function mountControls(root, { controller, getSettings, setSettings, feat
       bRetry.disabled = idx < 0;
       bRetry.hidden = S().allowUndo === false;
     }
+    if (shared) paintNext();
     paintStrip();
     paintUpper();
     paintGlance();
+  }
+
+  /** The countdown ring on the Next hand button (a shared table: beside its line): run for `ms`, or stop. */
+  function runRing(ms) {
+    if (ms > 0) {
+      cd.hidden = false;
+      cd.style.setProperty('--cd', `${ms}ms`);
+      cd.classList.remove('run');
+      void cd.offsetWidth;
+      cd.classList.add('run');
+    } else {
+      cd.hidden = true;
+      cd.classList.remove('run');
+    }
+  }
+
+  /**
+   * A shared table: the line between two hands, from what the room says now (nextDealNote). Painted with every
+   * render, so it follows the room when a deal fails for lack of players, the host pauses or the page comes back.
+   * Nothing before the table has shown the end of the hand (this row is already up while a showdown plays), and
+   * nothing once the table has closed for this player.
+   */
+  function paintNext() {
+    const on = mode === 'between' && !!state && handShown(state) && !(controller.net && controller.net.status === 'closed');
+    const at = on && controller.nextDealAt ? controller.nextDealAt : null;
+    const info = controller.info || {};
+    const n = on ? nextDealNote({ paused: !!controller.serverPaused, waiting: !!info.waiting, host: !!features.host, left: at ? at - performance.now() : null }) : { text: '', ms: 0 };
+    if (n.ms > 0 && ringFor === at) return; // this countdown is running: its line stays as it was written
+    ringFor = n.ms > 0 ? at : null;
+    const line = mpNext.querySelector('.mp-next-text');
+    if (line.textContent !== n.text) line.textContent = n.text;
+    runRing(n.ms);
   }
 
   function retryIndex(st) {
@@ -1114,19 +1191,13 @@ export function mountControls(root, { controller, getSettings, setSettings, feat
       render(st);
     },
 
-    /** Auto-deal countdown on the Next hand button (ms), or null to stop. At a shared table: the server's next deal. */
+    /**
+     * Auto-deal countdown on the Next hand button (ms), or null to stop. A shared table has no countdown of its own:
+     * the room deals, and the line between two hands says what the room is doing (paintNext).
+     */
     setCountdown(ms, note = '') {
-      if (shared) mpNext.querySelector('.mp-next-text').textContent = note || (ms > 0 ? 'Next hand in a moment.' : '');
-      if (ms && ms > 0) {
-        cd.hidden = false;
-        cd.style.setProperty('--cd', `${ms}ms`);
-        cd.classList.remove('run');
-        void cd.offsetWidth;
-        cd.classList.add('run');
-      } else {
-        cd.hidden = true;
-        cd.classList.remove('run');
-      }
+      if (shared) return paintNext();
+      runRing(ms);
       dealNext.title = note || 'Deal the next hand (Space)';
     },
 

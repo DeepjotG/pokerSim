@@ -29,7 +29,9 @@
 //   action   {rec:{seat, street, action, event}, human}   one action applied (never any bot reasoning)
 //   turn     {seat, turn, deadline, timeLeft, now}       who acts now (deadline in server ms, null = no clock)
 //   yourTurn {turn, view, legal, deadline, timeLeft, now}   only to the seat to act; view = game.viewFor(seat)
-//   handEnd  {record, state}      hand record redacted for the recipient (own hole cards + showdown cards only)
+//   handEnd  {record, state}      hand record redacted for the recipient (own hole cards + showdown cards only).
+//                                 Sent for every finished hand, also one whose end was still being shown when the
+//                                 host ended the game (then right before `gameOver`)
 //   gameOver {standings, ended}   final standings (ended: the host ended the game early)
 //   toast    {kind, text}         'info' | 'good' | 'warn' | 'bad'
 //   pause    {paused}

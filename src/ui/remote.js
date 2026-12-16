@@ -356,6 +356,7 @@ export class RemoteController {
         this.info = m.info;
         this._mirror.setBots(m.info);
         this.emit('room', { info: m.info });
+        this._followPause();
         return;
       case 'pause':
         this.serverPaused = !!m.paused;
@@ -389,6 +390,18 @@ export class RemoteController {
     this._resync = true;
     this.emit('welcome', { you: { ...this.you }, info: this.info, seatChanged });
     this.emit('room', { info: this.info });
+    this._followPause();
+  }
+
+  /**
+   * The room info always says whether the table is paused; a 'pause' message comes only with a change. One can be
+   * missed (the connection was down when the host resumed) and none comes when the game ends: then the info counts.
+   */
+  _followPause() {
+    const on = !!(this.info && this.info.paused);
+    if (on === this.serverPaused) return;
+    this.serverPaused = on;
+    this.emit('pause', { paused: this.paused });
   }
 
   _onError(m) {
@@ -529,6 +542,9 @@ export class RemoteController {
         mir.end(m.standings);
         this.phase = 'gameOver';
         this._pending = null;
+        // nothing more will be shown for the hand on the table: it counts as shown, whatever the room sent before
+        // (else `settled` stays false for good and the dock never learns that the game is over)
+        if (mir.hand && mir.hand.finished) this._endedHand = mir.hand.number;
         if (this._state) this._state = { ...this._state, over: true };
         const hp = (m.standings || []).find((x) => x.seat === this.you.seat);
         this.emit('gameOver', { standings: m.standings, heroPlace: hp ? hp.place : null, ended: !!m.ended });
@@ -683,8 +699,11 @@ export class RemoteController {
   sendStart() {
     return this._send({ t: 'start' });
   }
+  /** Sit out / come back. Like act(): when the connection is down nothing is sent, and the player is told. */
   sitOut(on) {
-    return this._send({ t: 'sitOut', on: !!on });
+    if (this._send({ t: 'sitOut', on: !!on })) return true;
+    this.emit('toast', { kind: 'warn', text: 'Not connected: try again in a moment.' });
+    return false;
   }
   leave() {
     return this._send({ t: 'leave' });

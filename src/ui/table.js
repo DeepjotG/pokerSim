@@ -227,6 +227,7 @@ export function mountTable(root, { controller, getSettings, features = {}, isFas
   let layoutKind = 'wide';
   let M = null; // display model
   let target = null; // latest authoritative state
+  let roomSeats = null; // a shared table: the room's newest word on its seats (presence(list)), see withPresence
   let pend = []; // pending timeline callbacks [{ id, run }]
   let handToken = 0;
   let sidePotEls = [];
@@ -335,6 +336,19 @@ export function mountTable(root, { controller, getSettings, features = {}, isFas
     v.nameEl.textContent = name;
     v.node.title = v.isHero ? '' : st.open ? 'Open seat: a friend can join with the invite link' : st.human ? `${name} (player)` : mystery || !def ? name : `${name}: ${def.name}${def.style ? ` (${def.style})` : ''}`;
     v.node.classList.toggle('human', !!st.human && !v.isHero);
+  }
+
+  /**
+   * Multiplayer: a seat with the room's newest presence over it. Who is there, away or sitting out changes between
+   * two table states (room info), and an animation repaints its seats from the state it started with: without this
+   * a tag the room has since withdrawn (Away on a seat knocked out, Sitting out after the game) came back.
+   */
+  function withPresence(seat, st) {
+    const x = roomSeats && roomSeats[seat];
+    if (!x) return st;
+    const o = { ...(st || { seat }), human: x.kind === 'host' || x.kind === 'human', connected: !!x.connected, sittingOut: !!x.sittingOut, away: !!x.away, open: x.kind === 'open', leaving: !!x.leaving, waitingForBB: !!x.waitingForBB };
+    if (x.kind !== 'bot') o.name = x.name;
+    return o;
   }
 
   /** Multiplayer presence: open seat, offline, away, sitting out, waiting for the big blind. */
@@ -604,7 +618,7 @@ export function mountTable(root, { controller, getSettings, features = {}, isFas
     v.node.classList.toggle('folded', !!(s.inHand && s.folded));
     v.node.classList.toggle('sitout', !s.inHand && !out);
     v.node.classList.toggle('out', out);
-    paintPresence(v, st);
+    paintPresence(v, target && target.replay ? st : withPresence(v.seat, st)); // a replayed hand keeps its own seats
     // cards
     const cardsShown = s.inHand && (!s.folded || v.isHero) ? s.cards : null;
     for (let k = 0; k < 2; k++) setCard(v.cards[k], cardsShown ? cardsShown[k] : null);
@@ -1466,14 +1480,8 @@ export function mountTable(root, { controller, getSettings, features = {}, isFas
     /** Multiplayer: who is connected, away, sitting out or new at a seat (room info), between state updates. */
     presence(list) {
       if (!shared || !Array.isArray(list)) return;
-      for (const v of seats) {
-        const x = list[v.seat];
-        if (!x) continue;
-        const st = { ...((target && target.seats[v.seat]) || { seat: v.seat }) };
-        Object.assign(st, { human: x.kind === 'host' || x.kind === 'human', connected: !!x.connected, sittingOut: !!x.sittingOut, away: !!x.away, open: x.kind === 'open', leaving: !!x.leaving, waitingForBB: !!x.waitingForBB });
-        if (x.kind !== 'bot') st.name = x.name;
-        paintPresence(v, st);
-      }
+      roomSeats = list;
+      for (const v of seats) if (list[v.seat]) paintPresence(v, withPresence(v.seat, target && target.seats[v.seat]));
     },
 
     setPaused(on, text = 'Paused', small = 'P or Space to resume') {
