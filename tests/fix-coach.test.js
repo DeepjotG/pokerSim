@@ -7,6 +7,9 @@
 //   one price per bet: the strategy's own bet size was priced against a different defender than the sizes listed next
 //   to it, and differently for the bots ('fast') and the coach ('full'): -6.3bb, +0.4bb and +1.0bb for one bet. The
 //   coach then trimmed that bet and graded it a blunder while a bet half a big blind smaller stayed fine.
+//   Third review: holding every defender to MDF (the first fix) made every bluff look break-even, so the coach bet
+//   jack-high 150% of the pot on the river. The defender now calls with every hand that has the pot odds against the
+//   hero's betting range, and over-calls MDF at the other sizes by no more than it does at the own size.
 //   lenses: the trim of the balanced mix leaked into the exploit lens (a warning on a mix that had not moved).
 //   ask order: a past call was priced with the caller's stack and pot at the moment the coach was asked, so the same
 //   decision got different advice depending on which earlier decisions the coach had been consulted at.
@@ -72,7 +75,7 @@ function play(g, tokens) {
 const AGGR = new Set(['bet', 'raise', 'allin']);
 const choiceOf = (a) => (AGGR.has(a.type) ? { type: 'raise', amount: a.to } : { type: a.type });
 
-test('COACH-1: postflop alternatives are priced against a defender that calls at most MDF', () => {
+test('COACH-1: postflop alternatives are priced against a defender that over-calls MDF no more than at the own size', () => {
   const spots = [
     // n2-s5 hand 53: trips on the river, checked to the hero (was: all-in 0% +78.4bb into 5bb)
     { name: 'river trips', holes: { 1: 'Qs8d' }, board: 'Ks8h3dAh8c', line: ['r2.5', 'c', 'x', 'x', 'x', 'x'] },
@@ -88,7 +91,7 @@ test('COACH-1: postflop alternatives are priced against a defender that calls at
     const alts = adv.actions.filter((a) => AGGR.has(a.type) && a.freq === 0 && Number.isFinite(a.ev));
     assert.ok(alts.length >= 2, `${s.name}: alternative sizes are priced`);
     for (const a of alts) {
-      // a defender continuing with at most MDF caps a value bet below 2x the pot, and a bluff loses at most the pot
+      // a defender over-calling MDF by a bounded factor keeps a value bet near or below 2x the pot, and a bluff's loss near the pot
       assert.ok(a.ev <= 2.5 * pot && a.ev >= -1.2 * pot, `${s.name}: ${a.type} to ${a.to / BB}bb priced at ${(a.ev / BB).toFixed(2)}bb into ${pot / BB}bb`);
     }
     assert.ok(adv.bestEV.freq > 0, `${s.name}: the grading yardstick is a played action`);
@@ -246,9 +249,10 @@ test('COACH-8: the exploit lens stops bluffing air into a credible calling-stati
   assert.ok(aggrOf(riverAir(station, 12)) > 0.5, 'small sample: baseline');
 });
 
-// One price per bet (second review). Heads-up, 100bb: the button opens T2o, c-bets K96 rainbow, is called, and the
-// turn 8d is checked to it. The heuristic bets its whole range 150% of the pot here.
-test('one price per bet: the same EV for bots and coach, in line with the sizes next to it', () => {
+// One price per bet (second and third reviews). Heads-up, 100bb: the button opens T2o, c-bets K96 rainbow, is called,
+// and the turn 8d is checked to it. The heuristic bets its whole range 150% of the pot here: far too many bluffs for
+// that size, so the big blind can call with three quarters of its range, and ten-high with a gutshot loses money.
+test('one price per bet: bots and coach see the same EV, the sizes line up, an over-bluffed bet is priced as a loser', () => {
   const g = play(rigged({ n: 2, button: 1, holes: { 1: '2cTd', 0: 'Jd9c' }, board: '9hKd6c8d3s' }), ['r2.5', 'c', 'x', 'b40', 'c', 'x']);
   const view = g.viewFor(g.current.id);
   assert.equal(view.seat, 1);
@@ -263,22 +267,31 @@ test('one price per bet: the same EV for bots and coach, in line with the sizes 
   assert.ok(own, 'the coach lists the bot\'s size');
   // the bot and the coach price it the same (it was +0.4bb against -6.3bb)
   assert.ok(Math.abs(own.ev - ownFast.ev) < 1e-6, `fast ${ownFast.ev / BB}bb, full ${own.ev / BB}bb`);
-  assert.ok(Math.abs(own.freq - ownFast.freq) < 1e-9, 'and play it as often');
-  // and it sits between the sizes listed next to it (it was 7bb below both)
-  const sized = full.actions.filter((a) => AGGR.has(a.type) && a.type !== 'allin' && Number.isFinite(a.ev)).sort((x, y) => x.to - y.to);
+  // a 150% pot bluff needs 60% folds; against this range the big blind folds about a quarter of the time (held to
+  // MDF it folded 60% exactly, and every bluff came out break-even)
+  const s0 = (own.to - (view.bet || 0)) / pot;
+  const alpha = s0 / (1 + s0);
+  assert.ok(own.parts && own.parts.foldEquity < alpha - 0.2, `fold estimate ${own.parts && own.parts.foldEquity} against ${alpha}`);
+  assert.ok(own.ev < -0.5 * pot, `the bluff is priced at ${own.ev / BB}bb into ${pot / BB}bb`);
+  // ... and it sits on the line of the sizes listed next to it (it was 7bb off both)
+  const sized = full.actions.filter((a) => AGGR.has(a.type) && Number.isFinite(a.ev)).sort((x, y) => x.to - y.to);
   const k = sized.indexOf(own);
   const lo = sized[k - 1];
-  const hi = sized[k + 1] || full.actions.find((a) => a.type === 'allin');
+  const hi = sized[k + 1];
   assert.ok(lo && hi, 'priced sizes on both sides');
   const line = lo.ev + ((own.to - lo.to) / (hi.to - lo.to)) * (hi.ev - lo.ev);
-  assert.ok(Math.abs(own.ev - line) < 0.1 * pot, `own ${own.ev / BB}bb against ${line / BB}bb from its neighbours`);
-  assert.ok(!full.warnings.some((w) => /moved to the passive play/.test(w)), 'nothing to trim');
-  // grades: the coach's size and bets a few chips off it are the coach's play, not a blunder next to a 'fine'
-  for (const amount of [own.to, own.to - 5, own.to + 5, lo.to]) {
-    const gr = gradeDecision(full, { type: 'raise', amount });
-    assert.ok(['best', 'in-mix', 'fine'].includes(gr.grade), `bet ${amount}: ${gr.grade} (${gr.text})`);
-  }
-  assert.equal(gradeDecision(full, { type: 'raise', amount: own.to }).grade, 'best');
+  assert.ok(Math.abs(own.ev - line) < 0.03 * pot, `own ${own.ev / BB}bb against ${line / BB}bb from its neighbours`);
+  // the coach drops the clear loser and says so; the bot keeps playing its range
+  assert.ok(full.warnings.some((w) => /moved to the passive play/.test(w)), full.warnings.join(' | '));
+  assert.equal(full.actions.filter((a) => AGGR.has(a.type)).reduce((t, a) => t + a.freq, 0), 0);
+  assert.equal(full.recommended.type, 'check');
+  // grades: the own size, a few chips either side and the next listed size are the same mistake, not a blunder next
+  // to a 'fine'
+  const gr = [own.to - 5, own.to, own.to + 5, lo.to].map((amount) => gradeDecision(full, { type: 'raise', amount }));
+  assert.ok(gr.every((x) => x.grade === gr[1].grade), gr.map((x) => `${x.grade}: ${x.text}`).join(' | '));
+  assert.ok(['mistake', 'blunder'].includes(gr[1].grade), gr[1].text);
+  assert.ok(Math.max(...gr.map((x) => x.evLoss)) - Math.min(...gr.map((x) => x.evLoss)) < 0.05 * pot, gr.map((x) => x.evLoss).join());
+  assert.equal(gradeDecision(full, { type: 'check' }).grade, 'best');
 });
 
 // The same invariant on whatever unopened spots a few seeded bot games reach.
@@ -286,6 +299,7 @@ test('one price per bet: every unopened postflop spot of seeded bot games', () =
   const bots = [['tag', 'lag'], ['station', 'maniac'], ['abc', 'fish', 'tag']];
   let spots = 0;
   let worst = 0;
+  let between = 0; // amounts between two listed sizes (outside both 25% windows) graded 'fine' by their EV band
   for (const [n, lineup] of bots.entries()) {
     const s = new Session(
       { mode: 'cash', seats: lineup.map((id, i) => ({ name: `${id}${i}`, botId: id })), smallBlind: BB / 2, bigBlind: BB, startingStack: (n === 1 ? 40 : 100) * BB, seed: 600 + n, autoRebuy: true },
@@ -316,7 +330,30 @@ test('one price per bet: every unopened postflop spot of seeded bot games', () =
               const hi = sized[k + 1];
               const line = lo.ev + ((own.to - lo.to) / (hi.to - lo.to)) * (hi.ev - lo.ev);
               worst = Math.max(worst, Math.abs(own.ev - line) / view.pot);
-              assert.ok(Math.abs(own.ev - line) < 0.25 * view.pot, `${id}: bet ${own.to} at ${own.ev / BB}bb, its neighbours say ${line / BB}bb`);
+              assert.ok(Math.abs(own.ev - line) < 0.08 * view.pot, `${id}: bet ${own.to} at ${own.ev / BB}bb, its neighbours say ${line / BB}bb`);
+            }
+            // an amount between two listed sizes takes the band between theirs (it had none: one chip outside a size's
+            // window was a mistake where the size itself was fine)
+            const listed = full.actions.filter((a) => AGGR.has(a.type) && Number.isFinite(a.to)).sort((x, y) => x.to - y.to);
+            for (let q = 1; q < listed.length; q++) {
+              const c = Math.round((listed[q - 1].to + listed[q].to) / 2);
+              const outside = listed.every((a) => Math.abs(a.to - c) > Math.max(1, 0.25 * Math.max(1, a.to - (view.bet || 0))));
+              if (!outside || c >= view.legal.maxRaiseTo) continue;
+              const gr = gradeDecision(full, { type: 'raise', amount: c });
+              if (/within its uncertainty/.test(gr.text)) between++;
+            }
+            // the equity the reasons quote is the one the bet is priced with
+            const priced = full.actions.find((a) => a.parts && Number.isFinite(a.parts.equityWhenCalled));
+            const said = full.reasons.map((r) => r.text || '').map((t) => /(\d+)% against the hands that call a bet/.exec(t)).find(Boolean);
+            if (priced && said) assert.ok(Math.abs(Number(said[1]) - 100 * priced.parts.equityWhenCalled) <= 0.51, `${id}: reasons say ${said[1]}%, the price uses ${priced.parts.equityWhenCalled}`);
+            // the trim note comes with a move of a point or more (the bot's mix is the untrimmed one)
+            if (full.warnings.some((w) => /moved to the passive play/.test(w))) {
+              const m = new Map();
+              const key = (a) => `${a.type}:${a.to || 0}`;
+              for (const a of full.actions) m.set(key(a), (m.get(key(a)) || 0) + a.freq);
+              for (const a of fast.actions) m.set(key(a), (m.get(key(a)) || 0) - a.freq);
+              const moved = [...m.values()].reduce((t, v) => t + Math.abs(v), 0) / 2;
+              assert.ok(moved >= 0.01, `${id}: a trim note on a move of ${moved}`);
             }
           }
         }
@@ -325,12 +362,53 @@ test('one price per bet: every unopened postflop spot of seeded bot games', () =
     }
   }
   assert.ok(spots >= 20, `only ${spots} spots`);
-  assert.ok(worst < 0.25, String(worst));
+  assert.ok(worst < 0.08, String(worst));
+  assert.ok(between >= 1, `${between} amounts between two listed sizes were graded within their uncertainty`);
+});
+
+// Grading of sizes, pinned on seeded spots: a bet a few chips off a size the strategy plays is that size even when a
+// 0% alternative is nearer; a grade that is 'fine' only because the estimates overlap says so.
+test('grading sizes: a played size wins over a nearer listed alternative; "within its uncertainty" is said', () => {
+  const at = (lineup, seed, hand, street, evLen) => {
+    const s = new Session(
+      { mode: 'cash', seats: lineup.map((id, i) => ({ name: `${id}${i}`, botId: id })), smallBlind: BB / 2, bigBlind: BB, startingStack: 100 * BB, seed, autoRebuy: true },
+      { botFactory: (cfg, o) => createBot(cfg, o) },
+    );
+    for (let h = 0; h < hand; h++) {
+      s.startHand();
+      for (let guard = 0; !s.isHandOver() && guard < 300; guard++) {
+        const view = s.game.viewFor(s.toAct);
+        if (view.handNumber === hand && view.street === street && view.seat === 0 && view.events.length === evLen) return view;
+        s.botAct();
+      }
+    }
+    throw new Error('spot not reached');
+  };
+  // tag vs lag, seed 700, hand 24 flop: the strategy bets 55 chips most of the time and also lists a 61-chip size
+  let view = at(['tag', 'lag'], 700, 24, 'flop', 6);
+  let full = advise(view, { detail: 'full' });
+  const playedSize = full.actions.find((a) => AGGR.has(a.type) && a.type !== 'allin' && a.freq >= 0.1);
+  const alt = full.actions.find((a) => AGGR.has(a.type) && a.freq === 0 && a.type !== 'allin' && a.to > playedSize.to);
+  assert.ok(playedSize && alt, full.actions.map((a) => `${a.type} ${a.to} ${a.freq}`).join(', '));
+  const amount = playedSize.to + Math.ceil((alt.to - playedSize.to) / 2 + 0.01); // nearer to the 0% size
+  assert.ok(Math.abs(amount - alt.to) < Math.abs(amount - playedSize.to));
+  assert.ok(amount - playedSize.to <= 0.25 * (playedSize.to - (view.bet || 0)), 'within the played size\'s 25% window');
+  const g1 = gradeDecision(full, { type: 'raise', amount });
+  assert.ok(['best', 'in-mix'].includes(g1.grade), g1.text);
+  // tag vs lag, seed 600, hand 7 flop: a 0% size whose band overlaps the best play's
+  view = at(['tag', 'lag'], 600, 7, 'flop', 6);
+  full = advise(view, { detail: 'full' });
+  const wide = full.actions
+    .filter((a) => AGGR.has(a.type) && a.freq === 0)
+    .map((a) => ({ a, gr: gradeDecision(full, { type: 'raise', amount: a.to }) }))
+    .find((x) => x.gr.grade === 'fine' && x.gr.evLoss > 0.03 * view.pot);
+  assert.ok(wide, 'a fine grade with a loss over 3% of the pot');
+  assert.match(wide.gr.text, /is not in the mix \(0%\)\. The estimate puts it about [\d.]+bb \(\d+% of the pot\) behind .*, which is within its uncertainty\./);
 });
 
 // Lenses (second review). The big blind holds four-high on Q-J-T and faces a half-pot c-bet: the heuristic
 // bluff-raises it about half the time, at an estimated loss of more than half the pot, and the coach trims that.
-test('the trim acts on the lens on screen: no warning on a mix that did not move, no cap from the trimmed baseline', () => {
+test('the trim acts on the lens on screen: the balanced mix is trimmed and says so, the exploit lens warns only when its own mix moved', () => {
   const spot = () => {
     const g = play(rigged({ n: 2, button: 1, holes: { 0: '4h3s', 1: '2hKd' }, board: 'QhJcTs7d2c' }), ['r2.5', 'c', 'x', 'b50']);
     const view = g.viewFor(g.current.id);
@@ -382,7 +460,7 @@ test('exploit lens and exploit bot agree unless the coach trimmed', () => {
           const trimmedNote = lens.warnings.some((w) => /moved to the passive play/.test(w));
           const id = `hand ${view.handNumber} ${view.street}`;
           if (!trimmedNote && balanced.source !== 'RIVER_SOLVER') assert.ok(tv(lens, lensBot) <= 0.01, `${id}: lens and bot differ by ${tv(lens, lensBot)}`);
-          if (trimmedNote) assert.ok(tv(lens, lensBot) >= 0.005, `${id}: a trim note on a lens that equals the bot's mix`);
+          if (trimmedNote) assert.ok(tv(lens, lensBot) >= 0.01, `${id}: a trim note on a lens that moved ${tv(lens, lensBot)} from the bot's mix`);
           assert.equal(lens.source === 'EXPLOIT', tv(lens, balanced) > 0.01, `${id}: source ${lens.source}`);
           spots++;
         }

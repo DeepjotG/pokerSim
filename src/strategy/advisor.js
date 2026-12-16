@@ -47,7 +47,9 @@
 //
 // EXPLOIT LENS (mode 'exploit', lambda > 0, a tracker): read ranges + postflop.js tweaks + response model from
 // exploit.js, then a hand-level best-response blend over the policy's own candidates (its sizes plus
-// check/call/fold), so the exploit bot ('fast') and the coach ('full', which prices extra sizes) agree.
+// check/call/fold), so the exploit bot ('fast') and the coach ('full', which prices extra sizes) start from the same
+// mix. The coach then drops bets it prices as clear losers (trimLosingAggression), and on a heads-up river it reads
+// the solver's mix where the bot reads the heuristic's, so the two can differ there; the coach says when it trimmed.
 //
 // DETERMINISM. advise() is a pure function of (view, tracker stats, public history, options).
 // - It never calls Math.random and makes no wall-clock decisions.
@@ -1069,8 +1071,9 @@ function postflopCore(view, S, o, hc, rng) {
   const aggrShare = (list) => list.filter((a) => AGGR.has(a.type)).reduce((s, a) => s + a.freq, 0);
   const bandCoreOf = (pm) => ({ street: view.street, baseSource: pm.source, source: pm.source, realization: pm.details && pm.details.hand && fin(pm.details.hand.realization) ? pm.details.hand.realization : 1, solver: null });
   // The coach ('full') drops a bet that its own table prices as a clear loser, in whichever lens is on screen
-  // (trimLosingAggression). The exploit blend below still reads the policy's own bet share (policyAggr), which is
-  // what an exploit bot ('fast', never trimmed) plays from.
+  // (trimLosingAggression). The exploit blend below caps its bluffs with the balanced mix's bet share taken before
+  // that trim (policyAggr), as an exploit bot ('fast', never trimmed) does; where the coach's balanced mix comes from
+  // the river solver there is no trim and the cap reads the solver's mix.
   let policyAggr = null;
   let trimmed = 0;
   if (full && pmB && pmB.source === 'HEURISTIC') {
@@ -1094,8 +1097,15 @@ function postflopCore(view, S, o, hc, rng) {
     // the same clear-loser trim as in the balanced lens, so a lens with no read to act on shows the balanced mix.
     const cands = xList.filter((a) => !a.alt);
     const blended = bestResponseBlend(cands, { pot: S.pot, w: o.lambda * ex.strength * EXPLOIT.brShare, equity: eq, required: S.required, baselineAggr, cutLosing: lossCutShare(ex.strength) });
-    trimmed = full && pmX.source === 'HEURISTIC' ? trimLosingAggression(blended, S, bandCoreOf(pmX)) : 0;
-    const exList = mergeTiny([...blended, ...xList.filter((a) => a.alt)]);
+    const alts = xList.filter((a) => a.alt);
+    let exList = mergeTiny([...blended, ...alts]);
+    if (full && pmX.source === 'HEURISTIC' && trimLosingAggression(blended, S, bandCoreOf(pmX)) > 0) {
+      // what the trim changed in the mix on screen: mergeTiny would have folded a bet under 2% into its neighbour
+      // anyway, so only the difference it makes after that counts towards the note
+      const trimmedList = mergeTiny([...blended, ...alts]);
+      trimmed = totalVariation(exList, trimmedList);
+      exList = trimmedList;
+    } else trimmed = 0;
     // baselineActions is null when a 'fast' decision never needed the baseline mix
     exploit = { actions: exList, baselineActions: baseList, lambda: o.lambda, strength: ex.strength, notes: ex.notes };
     final = exList;
@@ -1812,18 +1822,18 @@ function chosenWords(c, legal, bb) {
 }
 
 /** EV of a raise-to amount from the aggressive candidates (linear between neighbouring sizes). */
-function interpolateEV(cands, to) {
-  const pts = cands.filter((a) => fin(a.ev) && fin(a.to)).sort((x, y) => x.to - y.to);
+function interpolateEV(cands, to, field = 'ev') {
+  const pts = cands.filter((a) => fin(a[field]) && fin(a.to)).sort((x, y) => x.to - y.to);
   if (!pts.length) return null;
-  if (to <= pts[0].to) return pts[0].ev;
+  if (to <= pts[0].to) return pts[0][field];
   for (let k = 1; k < pts.length; k++) {
     if (to <= pts[k].to) {
       const a = pts[k - 1];
       const b = pts[k];
-      return a.ev + ((to - a.to) / Math.max(1e-9, b.to - a.to)) * (b.ev - a.ev);
+      return a[field] + ((to - a.to) / Math.max(1e-9, b.to - a.to)) * (b[field] - a[field]);
     }
   }
-  return pts[pts.length - 1].ev;
+  return pts[pts.length - 1][field];
 }
 
 /**
@@ -1837,7 +1847,7 @@ function interpolateEV(cands, to) {
  *   - everything else: EV loss as a share of the pot: < 3% fine, < 10% inaccuracy, < 30% mistake, else blunder;
  *     folding 85%+ equity: blunder
  *   Uncertainty: when the chosen action's evHigh reaches the best action's evLow, an EV-based grade is at worst
- *   'fine'.
+ *   'fine' (an amount between two listed sizes takes the band between theirs).
  *   Sizes: a bet or raise within 25% (of the chips it adds over a call) of a size the strategy plays is graded as
  *   that size; any other amount is graded as the nearest listed size, or by the EV between its two neighbours.
  */
@@ -1899,10 +1909,17 @@ function gradeInner(advice, chosen) {
   // ---- EVs
   const best = advice.bestEV && fin(advice.bestEV.ev) ? advice.bestEV : pickBestEV(acts);
   let chosenEV = null;
+  let chosenHigh = null; // the top of the chosen amount's EV band, when it lies between two listed sizes
   let approx = false;
   if (c.kind === 'fold') chosenEV = 0;
   else if (match && sameSize && fin(match.ev)) chosenEV = match.ev;
-  else if (c.kind === 'aggressive') chosenEV = interpolateEV(acts.filter((a) => AGGR.has(a.type)), c.to);
+  else if (c.kind === 'aggressive') {
+    // an amount between two listed sizes: its EV and its band lie between theirs, so one chip either side of a size's
+    // 25% window does not change how its uncertainty is weighed
+    const aggr = acts.filter((a) => AGGR.has(a.type));
+    chosenEV = interpolateEV(aggr, c.to);
+    chosenHigh = interpolateEV(aggr, c.to, 'evHigh');
+  }
   if (!fin(chosenEV) && match && fin(match.evApprox)) {
     // an action outside the jam/fold model: graded with its rough estimate, and said so
     chosenEV = match.evApprox;
@@ -1914,7 +1931,8 @@ function gradeInner(advice, chosen) {
   const vsBest = best ? verbOf(best, bb) : 'the best play';
   const lossText = evLoss > 0 ? ` and loses about ${r2(evLoss / bb)}bb (${pct(share)} of the pot) against ${vsBest}` : '';
   const chosenAct = c.kind === 'fold' ? acts.find((a) => a.type === 'fold') : sameSize ? match : null;
-  const overlaps = !!(chosenAct && best && fin(chosenAct.evHigh) && fin(best.evLow) && chosenAct.evHigh >= best.evLow);
+  const high = chosenAct && fin(chosenAct.evHigh) ? chosenAct.evHigh : !approx ? chosenHigh : null;
+  const overlaps = !!(best && fin(high) && fin(best.evLow) && high >= best.evLow);
 
   // ---- grade
   if (c.kind === 'fold' && (info.canCheck || legal.canCheck)) {

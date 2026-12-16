@@ -27,9 +27,10 @@
 // MDF split per defender). Heads-up rivers can use the CFR+ river solver (riversolver.js) when the
 // time budget allows; it replaces the heuristic only when it converges (< 1% pot exploitability).
 // EVs are one-step model estimates (equity x realization), not solver values. Every bet size, the strategy's own
-// and the alternatives shown for comparison, is priced against the same defender (pricingDefence): it faces the
-// hero's actual betting range and continues with its strongest hands, between 95% and 100% of that size's MDF.
-// The price does not depend on `detail`, so a bot ('fast') and the coach ('full') see the same EV for the same bet.
+// and the alternatives shown for comparison, is priced by one rule (pricingDefence): the defender faces the hero's
+// actual betting range and calls with every hand that has the pot odds against it (at least 95% of MDF), so an
+// over-bluffed range is punished; at the other sizes it over-calls MDF by the same factor at most. The price does not
+// depend on `detail`, so a bot ('fast') and the coach ('full') see the same EV for the same bet.
 //
 // ------------------------------------------------------------------------------------------------
 // postflopMix(ctx) -> { actions, source, details }          (never throws; degrades to a simple rule)
@@ -554,7 +555,8 @@ function unopenedPlan(input, b) {
     let betMass = 0;
     for (const k of table.liveList) betMass += Hb[k];
     eVbet = sweep(table, betMass > 0 ? Hb : H);
-    price = pricingDefence(table, Vs, eVbet, sAct);
+    // a range that never bets has no betting range to respond to: the defender is held to MDF at every size
+    price = pricingDefence(table, Vs, eVbet, sAct, betMass > 0 ? null : Vs.map(() => 1));
   }
   const pCheck = new Float64Array(N_COMBOS);
   for (const k of table.liveList) pCheck[k] = 1 - pBet[k];
@@ -745,26 +747,37 @@ function facingPlan(input, b) {
 // ---------------------------------------------------------------- EVs for the actual combo
 
 /**
- * The defence a bet of s x pot is priced against, for the strategy's own size and the alternative sizes alike.
- * Each villain faces the hero's actual betting range (eVbet = the villains' equities against that range) and
- * continues with its strongest hands against it: at most that size's MDF (the most a defender calls against a
- * balanced range of that size) and at least 95% of it.
- * Why not the plan's own defender (unopenedPlan `defend`, which lets every hand above the pot-odds price call):
- * that one is a fixed-point device for choosing the value threshold. As a price it made one bet cost several big
- * blinds more or less than a bet a few chips smaller, and it differed between detail 'fast' and 'full'.
- * Returns { Ds: [{ D, share }], eqD } (eqD = the hero's equities against the callers).
+ * The defence a bet of s x pot is priced against, for the strategy's own size and the alternative sizes alike: one
+ * rule, so the EV of a bet changes smoothly with its size and is the same for the bots ('fast') and the coach ('full').
+ * Each villain faces the hero's actual betting range (eVbet = the villains' equities against that range) and calls
+ * with its strongest hands against it:
+ *   - at the strategy's own size (overCall null): every hand that has the pot odds to call against that range (its
+ *     best response), at least 95% of the size's MDF. An over-bluffed range is called more than MDF, so a bluff from
+ *     it is priced as the loser it is; an under-bluffed one is still called 95% of MDF.
+ *   - at another size (overCall = the factor returned for the own size): the same, but at most overCall x that size's
+ *     MDF. The betting range at a size the strategy does not use is not modelled (the own size's range stands in), so
+ *     the defender is assumed to over-call by no more than it does at the own size. Calling a 20x-pot jam with every
+ *     hand that beats half of a range built for a third-pot bet would price a value jam at many times the pot.
+ * Why not the plan's own defender (unopenedPlan `defend`): it is a fixed-point device for choosing the value
+ * threshold, re-run between passes, so as a price it differed between detail 'fast' and 'full' and from the sizes next
+ * to it. Returns { Ds: [{ D, share }], eqD, overCall: [per villain, >= 1] } (eqD = the hero's equities against the
+ * callers).
  */
-function pricingDefence(table, Vs, eVbet, s) {
+function pricingDefence(table, Vs, eVbet, s, overCall = null) {
   const mdfEach = Vs.length > 1 ? 1 - Math.pow(s / (1 + s), 1 / Vs.length) : mdf(s);
-  const Ds = Vs.map((V) => {
+  const ks = [];
+  const Ds = Vs.map((V, j) => {
     const WV = liveMass(table, V);
-    const share = clamp(shareAbove(table, V, eVbet, bluffShare(s)), 0.95 * mdfEach, mdfEach);
+    const best = shareAbove(table, V, eVbet, bluffShare(s)); // the hands with the pot odds to call
+    const k = overCall ? overCall[j] : Math.max(1, best / mdfEach);
+    ks.push(k);
+    const share = clamp(best, 0.95 * mdfEach, k * mdfEach);
     const m = weightedMembership(table, V, eVbet, share * WV, POLICY.edgeBudget * WV);
     const D = new Float32Array(N_COMBOS);
     for (const c of table.liveList) D[c] = V[c] * m[c];
     return { D, share };
   });
-  return { Ds, eqD: sweepMulti(table, Ds.map((d) => d.D)).eq };
+  return { Ds, eqD: sweepMulti(table, Ds.map((d) => d.D)).eq, overCall: ks };
 }
 
 function foldProbability(table, plan, j, k) {
@@ -1112,7 +1125,7 @@ function addAlternativeBets(ctx, table, plan, view, sc, k, evs) {
     if (seen.has(to)) continue;
     seen.add(to);
     const added = to - (view.bet || 0);
-    const d = pricingDefence(table, plan.Vs, plan.eVbet, added / Math.max(1, pot));
+    const d = pricingDefence(table, plan.Vs, plan.eVbet, added / Math.max(1, pot), plan.price.overCall);
     const e = evBet(table, { Vs: plan.Vs, Ds: d.Ds, eqD: d.eqD }, view, k, added, ctx, sc);
     evs.push({ ...betAction(view, to, 'bet'), ev: e.ev, evBB: e.ev / (view.bigBlind || 1), freq: 0 });
   }
