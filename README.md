@@ -114,7 +114,7 @@ Nothing in the app is called "GTO". "Solved" appears only for the heads-up jam/f
 ## Proof it works
 
 ```bash
-npm test              # unit tests (about 3 minutes on 4 cores)
+npm test              # unit tests (about 4 minutes on 4 cores)
 npm run verify        # enumerates all 133,784,560 seven-card hands
 npm run test:ui       # end-to-end browser test of the real app (needs Playwright)
 npm run test:lobby    # lobby checks (needs Playwright)
@@ -136,11 +136,11 @@ npm run sim:bots      # bot stats and win rates, e.g. node scripts/sim-bots.js 3
 
   | Format | vs station | vs fish* | vs maniac | vs whale | vs random | vs always-call |
   |---|---|---|---|---|---|---|
-  | Heads-up | +177 ± 59 | +16 ± 20 | +221 ± 98 | +187 ± 68 | +286 ± 64 | +283 ± 70 |
-  | 6-max, against 5 | +252 ± 71 | +61 ± 22 | +101 ± 65 | +139 ± 77 | +405 ± 128 | +575 ± 132 |
+  | Heads-up | +176 ± 59 | +16 ± 20 | +252 ± 96 | +221 ± 66 | +257 ± 64 | +283 ± 70 |
+  | 6-max, against 5 | +253 ± 71 | +62 ± 22 | +88 ± 64 | +139 ± 77 | +499 ± 136 | +575 ± 132 |
 
   \* 20,000 hands (seeds 7 to 10 pooled). Heads-up against the fish the edge is too small to call: the interval includes zero.
-  The Shark, which adapts to its opponents' tracked stats, does beat the fish over 20,000 hands with the same seeds: +33 ± 19 heads-up, +46 ± 25 at 6-max
+  The Shark, which adapts to its opponents' tracked stats, does beat the fish over 20,000 hands with the same seeds: +36 ± 19 heads-up, +43 ± 26 at 6-max
   (`node scripts/sim-bots.js 5000 vs:shark:fish <seed>`).
 - **Fair play:** bots only see what a real player sees: their own cards, the public action, and cards shown at showdown.
 - **Multiplayer privacy:** every message to every client is checked against the server's cards as it is sent (300+ hands with
