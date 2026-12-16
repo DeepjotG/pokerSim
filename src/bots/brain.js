@@ -18,7 +18,8 @@
 //   2. engine 'advisor' (gto, nash, shark, adaptive, leak trainers): sample the near-optimal advice of
 //      src/strategy/advisor.js with the bot's RNG, after the module's filter (leaks, counter-strategies);
 //      otherwise the parametric policy (src/bots/policy.js) with parameters adjusted by the modules (tilt, moods,
-//      grudges, targets, personas ...) and calibration multipliers from src/data/bot-calibration.js.
+//      grudges, targets, personas ...) and calibration multipliers from src/data/bot-calibration.js. A custom bot
+//      plays with the multipliers of its template (customCalibration): its sliders shift the template's play.
 //   3. `skill` (parametric bots): with that probability the decision is replaced by a sample of the advice.
 //   4. `blunder`: with that probability the decision is replaced by a random legal action.
 // The advisor is a near-optimal approximation (exact Nash only in heads-up jam-or-fold); if it fails, advisor bots
@@ -26,7 +27,7 @@
 
 import { advise } from '../strategy/advisor.js';
 import { RNG } from '../core/rng.js';
-import { BOTS, PARAMS, getBot, paramsFor, customParams, PARAM_KEYS, DEFAULTS } from './catalog.js';
+import { BOTS, getBot, paramsFor, customParams, PARAM_KEYS, DEFAULTS } from './catalog.js';
 import { decidePolicy, finalize } from './policy.js';
 import { SPECIALS, TRAITS, STATEFUL, randomAction, sampleAdvice } from './special.js';
 import { CALIBRATION } from '../data/bot-calibration.js';
@@ -51,14 +52,27 @@ export function calibrationOf(id) {
 
 // Keys that shape the preflop widths and the postflop aggression / calling the calibration corrects.
 const NN_KEYS = { vpip: 6, pfr: 6, posAware: 1, limp: 1.5, flat: 1, defend: 1, threeBet: 3, foldTo3Bet: 1, iso: 0.5, aggr: 1, bluff: 1.5, cbet: 1, callMargin: 2, sticky: 1, raiseFear: 1 };
+const KNOB_KEYS = ['v', 'p', 't', 'b', 'a'];
 let NN_TABLE = null;
 
-function nnTable() {
+/**
+ * The calibrated rule-based bots, one row { id, P, cal } per distinct parameter set: bots that share their parameters
+ * and knobs (tilter and grudge copy the TAG, moody and the mirror copy ABC) count once, or a blend would weigh them
+ * three times.
+ */
+export function calibratedSets() {
   if (!NN_TABLE) {
     NN_TABLE = [];
-    for (const d of BOTS) {
-      if (!CALIBRATION || !CALIBRATION[d.id] || d.engine === 'advisor') continue;
-      NN_TABLE.push({ id: d.id, P: paramsFor(d) });
+    const seen = new Set();
+    const fitted = BOTS.filter((d) => CALIBRATION && CALIBRATION[d.id] && d.engine !== 'advisor');
+    // the bot that was fitted comes before the bots that copy its knobs, so the row carries its id
+    for (const d of [...fitted.filter((x) => !CALIBRATION[x.id].copyOf), ...fitted.filter((x) => CALIBRATION[x.id].copyOf)]) {
+      const P = paramsFor(d);
+      const cal = calibrationOf(d.id);
+      const same = [P.handRank, ...Object.keys(NN_KEYS).map((k) => P[k]), ...KNOB_KEYS.map((k) => cal[k]), cal.c].join('|');
+      if (seen.has(same)) continue;
+      seen.add(same);
+      NN_TABLE.push({ id: d.id, P, cal });
     }
   }
   return NN_TABLE;
@@ -79,7 +93,7 @@ function paramDistance(A, B) {
 export function nearestCalibration(P) {
   let best = null;
   let bestD = Infinity;
-  for (const row of nnTable()) {
+  for (const row of calibratedSets()) {
     const d = paramDistance(row.P, P);
     if (d < bestD) {
       bestD = d;
@@ -89,34 +103,38 @@ export function nearestCalibration(P) {
   return best ? { ...calibrationOf(best), from: best } : { ...NEUTRAL, from: null };
 }
 
-const C_CAP = 0.08; // the largest call-threshold shift a custom bot may borrow
-const PLAY_KEYS = PARAMS.filter((p) => p.group === 'Postflop' || p.group === 'Calling').map((p) => p.key);
+const C_CAP = 0.08; // the largest call-threshold shift a parameter set may borrow from other bots
+const KERNEL_WIDTH = 0.1; // squared parameter distance at which a bot's weight has dropped to a quarter
 
 /**
- * Calibration for parameter sets that are not catalogue bots (custom bots, the mirror): an inverse-distance blend
- * of the knobs of the `k` nearest catalogue bots, so the knobs move smoothly with the sliders instead of jumping
- * when the nearest bot changes. The borrowed call shift is capped at +-0.08. With `neutralPostflop` (a postflop or
- * calling slider was edited, or the mirror copies postflop stats) the postflop knobs are neutral (a = 1, c = 0):
- * those sliders then mean exactly what they say.
+ * Calibration for parameter sets that have no fitted knobs of their own (what the mirror copies, the parametric
+ * stand-in of a near-optimal bot): a blend of the knobs of ALL calibrated bots, weighted by a smooth kernel of the
+ * parameter distance d, 1 / (d + 0.1)^2. Every bot takes part (no cut at the k nearest, where a bot entering or
+ * leaving the cut made the knobs jump), so the knobs move smoothly with the parameters. The borrowed call shift is
+ * capped at +-0.08. With `neutralPostflop` (the mirror copies postflop stats) the postflop knobs are neutral
+ * (a = 1, c = 0): its postflop parameters then mean exactly what they say.
  */
-export function smoothCalibration(P, { neutralPostflop = false, k = 4 } = {}) {
-  const near = nnTable()
-    .map((row) => ({ id: row.id, d: paramDistance(row.P, P) }))
-    .sort((x, y) => x.d - y.d)
-    .slice(0, Math.max(1, k));
-  if (!near.length) return { ...NEUTRAL, from: null };
+export function smoothCalibration(P, { neutralPostflop = false } = {}) {
+  const rows = calibratedSets();
+  if (!rows.length) return { ...NEUTRAL, from: null };
   const acc = { v: 0, p: 0, t: 0, b: 0, a: 0, c: 0 };
   let W = 0;
-  for (const n of near) {
-    const w = 1 / (n.d + 1e-3);
-    const c = calibrationOf(n.id);
+  let from = null;
+  let fromD = Infinity;
+  for (const row of rows) {
+    const d = paramDistance(row.P, P);
+    const w = 1 / ((d + KERNEL_WIDTH) * (d + KERNEL_WIDTH));
     W += w;
-    for (const key of ['v', 'p', 't', 'b', 'a']) acc[key] += w * Math.log(Math.max(1e-6, c[key]));
-    acc.c += w * c.c;
+    for (const key of KNOB_KEYS) acc[key] += w * Math.log(Math.max(1e-6, row.cal[key]));
+    acc.c += w * row.cal.c;
+    if (d < fromD) {
+      fromD = d;
+      from = row.id;
+    }
   }
   const r4 = (x) => Math.round(x * 1e4) / 1e4;
-  const out = { from: near[0].id };
-  for (const key of ['v', 'p', 't', 'b', 'a']) out[key] = r4(Math.exp(acc[key] / W));
+  const out = { from };
+  for (const key of KNOB_KEYS) out[key] = r4(Math.exp(acc[key] / W));
   out.c = r4(Math.max(-C_CAP, Math.min(C_CAP, acc.c / W)));
   if (neutralPostflop) {
     out.a = 1;
@@ -125,9 +143,29 @@ export function smoothCalibration(P, { neutralPostflop = false, k = 4 } = {}) {
   return out;
 }
 
-/** True when a postflop or calling slider of `P` differs from the base bot's value. */
-function playEdited(P, baseP) {
-  return PLAY_KEYS.some((key) => P[key] !== baseP[key]);
+/**
+ * A width knob as the template really plays it. Widths stop at 1 (every hand), so the part of a knob beyond
+ * 1 / slider does nothing in the template (whale, donk bettor) and would only keep the copy's slider dead until it
+ * had dropped below 1 / knob. Rounded up, so the template's own width still reaches 1.
+ */
+function playedKnob(knob, slider) {
+  return slider > 0 && knob * slider > 1 ? Math.ceil(1e4 / slider) / 1e4 : knob;
+}
+
+/**
+ * Calibration of an edited custom bot: the knobs its template plays with, whatever the sliders say. The knobs are
+ * what makes the template play its label (the fish folds as often as it does because of its call shift), so a copy
+ * keeps all six and every slider shifts its play from there: one step is a small step, a slider that changes no
+ * decision changes nothing, and a higher Call margin can only raise the calling threshold. Knobs borrowed from the
+ * bots with the nearest parameters did none of that: play jumped at the first edit, a width could shrink while its
+ * slider rose, and a bot's knobs are hardly better guessed from its neighbours than from the average of all bots.
+ * A near-optimal template plays the advisor's mix, not the policy: its slider-driven copy borrows knobs, once, at
+ * the template's own parameters.
+ */
+export function customCalibration(base) {
+  const P = paramsFor(base);
+  const cal = base && base.engine === 'advisor' ? smoothCalibration(P) : { ...calibrationOf(base && base.id), from: base ? base.id : null };
+  return { ...cal, v: playedKnob(cal.v, P.vpip), p: playedKnob(cal.p, Math.min(P.pfr, P.vpip)) };
 }
 
 /** Resolve the bot definition for a seat (catalogue bot or custom bot). */
@@ -174,10 +212,10 @@ export function createBot(seatCfg = {}, { rng = null, seat = -1, session = null,
   if (P.adapt > 0 && def.engine !== 'advisor' && def.special !== 'adaptive') mods.push({ name: 'adapt', m: TRAITS.adapt });
   let cal;
   if (def.custom) {
-    const baseP = paramsFor(getBot(def.base));
-    cal = paramsHash(P) === paramsHash(baseP) ? calibrationOf(def.base) : smoothCalibration(P, { neutralPostflop: playEdited(P, baseP) });
-  }
-  else cal = calibrationOf(def.id);
+    // an untouched copy is its template; an edited copy keeps the template's knobs and lets the sliders do the rest
+    const base = getBot(def.base);
+    cal = paramsHash(P) === paramsHash(paramsFor(base)) ? calibrationOf(def.base) : customCalibration(base);
+  } else cal = calibrationOf(def.id);
 
   const bot = {
     def,

@@ -16,6 +16,7 @@
     "calibrate:bots": "node scripts/calibrate-bots.js",
     "gen:preflop": "node scripts/gen-preflop.js",
     "gen:hu-equity": "node scripts/gen-hu-equity.js",
+    "gen:stt-spots": "node scripts/gen-stt-spots.js",
     "test:mp": "node scripts/ui-mp-check.js"
   },
   "license": "MIT"

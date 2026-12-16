@@ -526,6 +526,37 @@ async function modeMatrix(page, tag) {
     noErrors(page, 'builder notes');
   });
 
+  await check('desktop dark: builder preview shows the VPIP the bot will play, not the slider', async () => {
+    await openPicker(page, 'seat-1');
+    await page.click('[data-action="create"]');
+    await page.waitForSelector('.bb-dialog');
+    await page.selectOption('.bb-dialog select[id^="bb-tpl-"]', 'abc');
+    const set = (key, value) =>
+      page.$eval(
+        `.bb-row[data-key="${key}"] input`,
+        (e, v) => {
+          e.value = v;
+          e.dispatchEvent(new Event('input', { bubbles: true }));
+        },
+        String(value),
+      );
+    // the first row of the estimate is VPIP, shown as "≈21%"
+    const vpip = async () => Number((await page.textContent('.bb-fp .bp-fp-row .bp-fp-val')).replace(/[^0-9.]/g, ''));
+    const own = await vpip();
+    assert(own >= 19 && own <= 22, `an untouched ABC copy previews ABC's VPIP: ${own}`);
+    await set('vpip', 0.95);
+    const wide = await vpip();
+    assert(wide > 30 && wide < 50, `VPIP slider 95% on an ABC copy (5% limping) previews ${wide}%`);
+    await set('limp', 1);
+    const limping = await vpip();
+    assert(limping > 75, `... and ${limping}% once it limps every hand it does not raise`);
+    assert(/Limping/.test(await page.textContent('.bb-row[data-key="vpip"] .bb-help')), 'the VPIP help names Limping');
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('.bb-dialog', { state: 'detached' });
+    await page.keyboard.press('Escape');
+    await closedPicker(page);
+  });
+
   await check('desktop dark: Mystery, assists, seed, difficulty slider', async () => {
     await page.click('[data-mode="cash"]');
     await page.click('[data-preset="mystery"]');

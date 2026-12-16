@@ -848,7 +848,7 @@ test('BOTS-6 the mirror copies postflop style the right way round: a caller is m
 
 test('BOTS-7 custom bots: smooth calibration, and the call slider only ever makes it fold more', () => {
   const abc = paramsFor(getBot('abc'));
-  // an untouched copy keeps its template's calibration; an edit blends the nearest bots smoothly
+  // an untouched copy keeps its template's calibration; knobs borrowed for a parameter set move smoothly with it
   const copy = createBot({ name: 'c', botId: 'abc', bot: { base: 'abc', params: {}, name: 'c' } }, { rng: new RNG(1), seat: 0 });
   assert.deepEqual({ ...copy.calibration, from: undefined }, { ...createBot({ name: 'a', botId: 'abc' }, { rng: new RNG(1), seat: 0 }).calibration, from: undefined });
   let prev = null;
@@ -866,8 +866,9 @@ test('BOTS-7 custom bots: smooth calibration, and the call slider only ever make
       s.startHand();
       s.runBots();
     }
-    assert.equal(s.bots[0].calibration.c, 0, 'an edited calling slider plays without a hidden shift');
-    assert.equal(s.bots[0].calibration.a, 1);
+    // an edited copy keeps its template's knobs (tests/fix-review2-botsa.test.js): the slider alone moves the bar
+    assert.equal(s.bots[0].calibration.c, CALIBRATION.abc.c, 'an edited calling slider keeps the call shift of its template');
+    assert.equal(s.bots[0].calibration.a, CALIBRATION.abc.a);
     const t = s.tracker.tendencies(0);
     return { ftb: 100 * t.ftb.p, vpip: 100 * t.vpip.p };
   };
@@ -896,10 +897,10 @@ test('BOTS-5 custom bots on near-optimal templates: an untouched copy is the tem
   const base = entryRate(createBot({ name: 'g', botId: 'gto' }, { rng: new RNG(3), seat: 0 }), views);
   const custom = entryRate(createBot({ name: 'w', botId: 'gto', bot: { base: 'gto', params: wild, name: 'wild' } }, { rng: new RNG(3), seat: 0 }), views);
   assert.ok(custom > base + 0.25, `edited sliders must change its play: enters ${custom.toFixed(2)} vs Solver-lite ${base.toFixed(2)}`);
-  // the builder preview shows what will be played
+  // the builder preview shows what will be played (this copy plays VPIP 76 on the standard test table)
   assert.equal(playedParams(gto, wild).skill, 0);
-  assert.ok(estimateFingerprint(playedParams(gto, wild)).vpip > 80);
-  const fpCopy = estimateFingerprint(playedParams(gto, effectiveParams(gto)));
+  assert.ok(estimateFingerprint(playedParams(gto, wild), gto).vpip > 65);
+  const fpCopy = estimateFingerprint(playedParams(gto, effectiveParams(gto)), gto);
   assert.ok(fpCopy.vpip >= gto.fingerprint.vpip[0] && fpCopy.vpip <= gto.fingerprint.vpip[1], `an untouched copy previews as Solver-lite: VPIP ${fpCopy.vpip}`);
   // with Skill below 100% the near-optimal share keeps the template's special logic (the leak)
   const leaky = resolveDef({ name: 'x', botId: 'leak-river-passive', bot: { base: 'leak-river-passive', params: { ...effectiveParams(getBot('leak-river-passive')), vpip: 0.4, skill: 0.8 }, name: 'l' } });

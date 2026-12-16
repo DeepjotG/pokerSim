@@ -294,16 +294,20 @@ test('preview seat positions: hero bottom-centre, symmetric, all near the rail',
 test('fingerprint estimate moves the right way with the sliders', () => {
   const tpl = BOTS.find((b) => b.id === 'tag') || BOTS[0];
   const base = effectiveParams(tpl);
-  const fp = estimateFingerprint(base);
+  const fp = estimateFingerprint(base, tpl);
   assert.ok(Number.isFinite(fp.vpip) && Number.isFinite(fp.pfr) && Number.isFinite(fp.af) && Number.isFinite(fp.wtsd));
-  assert.ok(estimateFingerprint({ ...base, aggr: Math.min(1, (base.aggr ?? 0.5) + 0.4) }).af > fp.af, 'more aggression, higher AF');
-  assert.ok(estimateFingerprint({ ...base, callMargin: -0.15 }).wtsd > estimateFingerprint({ ...base, callMargin: 0.1 }).wtsd, 'looser calls, more showdowns');
-  assert.ok(estimateFingerprint({ ...base, vpip: 0.6, pfr: 0.1 }).vpip > fp.vpip);
-  assert.ok(estimateFingerprint({ ...base, pfr: 0.9, vpip: 0.2 }).pfr <= 20 + 1e-9, 'PFR never above VPIP');
+  assert.ok(estimateFingerprint({ ...base, aggr: Math.min(1, (base.aggr ?? 0.5) + 0.4) }, tpl).af > fp.af, 'more aggression, higher AF');
+  assert.ok(estimateFingerprint({ ...base, callMargin: -0.15 }, tpl).wtsd > estimateFingerprint({ ...base, callMargin: 0.1 }, tpl).wtsd, 'looser calls, more showdowns');
+  assert.ok(estimateFingerprint({ ...base, vpip: 0.6, pfr: 0.1 }, tpl).vpip > fp.vpip);
+  // the estimate is what the bot will play, not the slider's own number (tests/fix-review2-botsa.test.js)
+  const allRaise = estimateFingerprint({ ...base, pfr: 0.9, vpip: 0.2 }, tpl);
+  assert.ok(allRaise.pfr <= allRaise.vpip + 1e-9 && allRaise.vpip < 30, 'PFR never above VPIP');
   for (const k of ['vpip', 'pfr', 'af', 'wtsd']) assert.ok(fp.ranges[k][0] <= fp[k] && fp[k] <= fp.ranges[k][1]);
-  const nit = styleLabel(estimateFingerprint({ ...base, vpip: 0.1, pfr: 0.08 }), { ...base, vpip: 0.1, pfr: 0.08 });
+  const nit = styleLabel(estimateFingerprint({ ...base, vpip: 0.1, pfr: 0.08 }, tpl), { ...base, vpip: 0.1, pfr: 0.08 });
   assert.match(nit.label, /tight|nit|rock/i);
-  const station = styleLabel(estimateFingerprint({ ...base, vpip: 0.55, pfr: 0.04, aggr: 0.1, callMargin: -0.2 }), { ...base, vpip: 0.55, pfr: 0.04, aggr: 0.1, callMargin: -0.2 });
+  // a wide VPIP slider alone is not a loose bot: the hands it does not raise need Limping to come in
+  const loose = { ...base, vpip: 0.55, pfr: 0.04, limp: 0.6, aggr: 0.1, callMargin: -0.2 };
+  const station = styleLabel(estimateFingerprint(loose, tpl), loose);
   assert.match(station.label, /loose|station|passive|fish|whale/i);
 });
 

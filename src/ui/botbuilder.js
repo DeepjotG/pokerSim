@@ -7,7 +7,7 @@
 // customSeatCfg, botTraits, copyInfo (what a saved copy will really play: the note, the sliders it ignores) and
 // autoSkill; and two small widgets used by both (fingerprintEl, pipsEl).
 
-import { BOTS, PARAMS, getBot, customParams, ignoredParams } from './bridge.js';
+import { BOTS, PARAMS, getBot, customParams, ignoredParams, customCalibration, preflopStats, measuredStats } from './bridge.js';
 import { load, save } from './store.js';
 import { el, clear } from './dom.js';
 import { avatarEl } from './avatar.js';
@@ -70,10 +70,13 @@ const pv = (params, key) => {
 
 // ------------------------------------------------------------------ fingerprint estimate
 
-// Linear models fitted (sign-constrained least squares, a few weights pinned so every slider moves the estimate in
-// the intuitive direction) to the target fingerprints of the 32 parametric bots of the catalogue. Check:
-// AF lands within ±10% of the target range for 31/32 of them, WTSD within ±2 points for 28/32. VPIP and PFR are the
-// sliders' own targets (the catalogue calibrates the bots to hit them). It is a rough estimate, not a simulation.
+// A custom bot plays its template's play shifted by its sliders (src/bots/brain.js customCalibration), and so does
+// the estimate: what the template measured on the 6-max 100bb test table, moved by the difference the sliders make.
+// VPIP and PFR: what the bot's preflop rules give on that table with its template's calibration (preflopStats,
+// src/bots/preview.js). The VPIP slider is not the VPIP it plays: the hands it does not raise enter only as often as
+// Limping and Flat-call opens allow. AF and WTSD: linear models fitted (sign-constrained least squares, a few weights
+// pinned so every slider moves the estimate in the intuitive direction) to the target fingerprints of the 32
+// parametric bots of the catalogue. It is a rough estimate, not a simulation.
 const AF_MODEL = {
   b: -0.569, aggr: 0.756, bluff: 0.371, semiBluff: 0.419, cbet: 0.201, barrel: 0.249, callLoose: -1.0, sticky: -0.3,
   drawChase: -0.016, heroCall: -0.105, pfrShare: 0.725, slowplay: -0.085, overbetXR: 0.318,
@@ -83,15 +86,21 @@ const WTSD_MODEL = {
   jam: 23.02, aggr: -0.07, bluff: -2.22,
 };
 const RANDOM_BOT = { vpip: 67, pfr: 37, af: 2.5, wtsd: 36 }; // what the 'blunder' dial blends toward
+// The sliders the preflop rules read (src/bots/preview.js).
+const PREFLOP_KEYS = ['vpip', 'pfr', 'posAware', 'limp', 'iso', 'trap', 'threeBet', 'flat', 'polar', 'defend', 'sizeSens', 'raiseFear', 'noise'];
 
 /**
- * Estimated fingerprint of a parameter set: { vpip, pfr, af, wtsd } (percent / ratio) plus ranges
- * { vpip: [lo, hi], ... } that carry the estimator's typical error.
+ * The slider-driven share of a custom bot's play, before its template's anchor, Skill and Blunders:
+ * { vpip, pfr, af, wtsd } (percent / ratio).
  */
-export function estimateFingerprint(params = {}) {
+function slidersEstimate(params, base) {
   const v = (k) => pv(params, k);
-  const vpip0 = Math.min(0.99, Math.max(0, v('vpip')));
-  const pfr0 = Math.min(vpip0, Math.max(0, v('pfr')));
+  const P = Object.fromEntries(PREFLOP_KEYS.map((k) => [k, v(k)]));
+  P.handRank = params.handRank;
+  P.vpip = Math.min(0.99, Math.max(0, P.vpip));
+  P.pfr = Math.min(P.vpip, Math.max(0, P.pfr));
+  const { vpip, pfr } = preflopStats(P, customCalibration(base));
+  const vpip0 = P.vpip;
   const callLoose = Math.max(0, -v('callMargin'));
   const callTight = Math.max(0, v('callMargin'));
   const logAf =
@@ -105,7 +114,7 @@ export function estimateFingerprint(params = {}) {
     AF_MODEL.sticky * v('sticky') +
     AF_MODEL.drawChase * v('drawChase') +
     AF_MODEL.heroCall * v('heroCall') +
-    AF_MODEL.pfrShare * (pfr0 / Math.max(vpip0, 0.01)) +
+    AF_MODEL.pfrShare * (pfr / Math.max(vpip, 1)) + // the share of its hands it raises, as it plays them
     AF_MODEL.slowplay * v('slowplay') +
     AF_MODEL.overbetXR * (v('overbet') + v('checkRaise') + v('donk'));
   const wtsd0 =
@@ -120,16 +129,57 @@ export function estimateFingerprint(params = {}) {
     WTSD_MODEL.jam * v('jam') +
     WTSD_MODEL.aggr * v('aggr') +
     WTSD_MODEL.bluff * v('bluff');
+  return { vpip, pfr, af: Math.exp(logAf), wtsd: wtsd0 };
+}
+
+const NO_ANCHOR = Object.freeze({ vpip: 0, pfr: 0, af: 1, wtsd: 0 });
+const ANCHORS = new Map();
+
+/**
+ * What a template measures beyond the estimate of its own sliders: its special logic (set mining, a calling rule, a
+ * short buy-in ...) and what the linear models miss. Its copies keep that difference (points; a ratio for AF), so an
+ * untouched copy previews what its template measured on the test table (its calibration run, else the middle of its
+ * catalogue fingerprint) and the sliders move the estimate from there. None for templates the sliders do not drive
+ * (Skill, mostly Blunders): estimateFingerprint blends those in.
+ */
+function templateAnchor(base) {
+  if (ANCHORS.has(base.id)) return ANCHORS.get(base.id);
+  const a = { ...NO_ANCHOR };
+  const tpl = effectiveParams(base);
+  const keep = 1 - Math.min(1, Math.max(0, pv(tpl, 'blunder')));
+  if (keep > 0.5 && !(pv(tpl, 'skill') > 0)) {
+    const f = base.fingerprint || {};
+    const m = measuredStats(base.id) || { vpip: mid(f.vpip), pfr: mid(f.pfr), af: mid(f.af), wtsd: mid(f.wtsd) };
+    const own = slidersEstimate(tpl, base);
+    // measured = (sliders + anchor) x (1 - blunder) + random x blunder
+    const raw = (k) => (Number.isFinite(m[k]) ? (m[k] - RANDOM_BOT[k] * (1 - keep)) / keep : null);
+    for (const k of ['vpip', 'pfr', 'wtsd']) if (raw(k) !== null) a[k] = raw(k) - own[k];
+    if (raw('af') > 0) a.af = raw('af') / own.af;
+  }
+  ANCHORS.set(base.id, a);
+  return a;
+}
+
+/**
+ * Estimated fingerprint of a custom bot: { vpip, pfr, af, wtsd } (percent / ratio) plus ranges
+ * { vpip: [lo, hi], ... } that carry the estimator's typical error. `params` are the slider values it plays with,
+ * `base` the catalogue bot it is a copy of (default ABC): the same sliders play differently on different templates.
+ */
+export function estimateFingerprint(params = {}, base = null) {
+  const v = (k) => pv(params, k);
+  const tpl = base || getBot('abc') || BOTS[0];
+  const own = slidersEstimate(params, tpl);
+  const a = tpl ? templateAnchor(tpl) : NO_ANCHOR;
   const b = Math.min(1, Math.max(0, v('blunder')));
   // Skill replaces that share of the decisions with the near-optimal mix: blend toward Solver-lite's measured stats
   const g = solverStats();
   const sk = g ? Math.min(1, Math.max(0, v('skill'))) : 0;
   const mix = (x, r, solver) => (x * (1 - sk) + (solver ?? x) * sk) * (1 - b) + r * b;
-  const vpip = mix(vpip0 * 100, RANDOM_BOT.vpip, g && g.vpip);
-  const pfr = Math.min(vpip, mix(pfr0 * 100, RANDOM_BOT.pfr, g && g.pfr));
-  const af = mix(Math.min(12, Math.max(0.05, Math.exp(logAf))), RANDOM_BOT.af, g && g.af);
-  const wtsd = Math.min(95, Math.max(8, mix(wtsd0, RANDOM_BOT.wtsd, g && g.wtsd)));
   const clampPct = (x) => Math.min(100, Math.max(0, x));
+  const vpip = clampPct(mix(clampPct(own.vpip + a.vpip), RANDOM_BOT.vpip, g && g.vpip));
+  const pfr = Math.min(vpip, clampPct(mix(clampPct(own.pfr + a.pfr), RANDOM_BOT.pfr, g && g.pfr)));
+  const af = mix(Math.min(12, Math.max(0.05, own.af * a.af)), RANDOM_BOT.af, g && g.af);
+  const wtsd = Math.min(95, Math.max(8, mix(own.wtsd + a.wtsd, RANDOM_BOT.wtsd, g && g.wtsd)));
   return {
     vpip,
     pfr,
@@ -427,7 +477,7 @@ export function paramChanges(cb, max = 3, skip = null) {
  */
 function copyStyle(def, info) {
   if (!info.own) {
-    const fp = estimateFingerprint(info.played);
+    const fp = estimateFingerprint(info.played, def); // anchored on what the template measured
     return { fp, style: styleLabel(fp, info.played) };
   }
   const fp = ownFingerprint(def, info.played);
@@ -794,7 +844,7 @@ export function openBotBuilder({ host, template = null, editing = null, seatLabe
     clear(predFp).append(info.own ? fingerprintEl(fp.ranges, { label: `${def.name}: target stats` }) : fingerprintEl(fp.ranges, { point: fp, label: 'Estimated stats' }));
     predFine.textContent = info.own
       ? `${def.name}’s own target stats: it ignores the style sliders.`
-      : 'Rough estimate from the sliders, fitted to the catalogue’s target stats — not a simulation.';
+      : 'Rough estimate for a 6-max table with 100 bb stacks, from the template and the sliders — not a simulation.';
     const near = info.own ? def : nearestBot(fp);
     clear(predNear);
     if (near) predNear.append(el('span.bb-near-l', {}, 'Closest catalogue bot'), el('span.bb-near-b', {}, botAvatar(near, { size: 24 }), el('span', {}, near.name)));

@@ -76,6 +76,7 @@ Every bot card shows its style, a summary, **how to beat it**, and its target VP
 - **Short-stack styles** (and custom bots made from them) buy in short, never deeper than the table. In a cash game with rebuys, hosted tables included, once one holds more than 2.5 buy-ins it cashes out and sits back down short, as a real short-stacker would.
 - **Custom bots:** an untouched copy plays exactly like its template. On a near-optimal template, moving a play slider (any outside the Brain group) sets Skill to 0 so your sliders take effect, and putting the last one back restores it; set Skill in between to blend the two. The builder marks the sliders a template never uses: the gimmicks use none and the Shapeshifter only Skill, Blunders and Thinking depth, so their copies show the template's own stats.
 - **Timing tells:** a bot with the Timing tells slider takes longer with its big hands (the nervous beginner) or acts faster with them (the Hollywood actor), within 0.4x to 2.5x of the usual delay and never at Instant speed. Every other bot's tempo never depends on its cards.
+- **Edited copies** keep their template's calibration, so each slider step moves the template's play a little, the way the slider says. The builder's Predicted style starts from what the template measured and estimates VPIP and PFR from the bot's preflop rules (6-max, 100 bb).
 
 ## Coach & Stats overlay
 
@@ -160,7 +161,7 @@ src/bots/          catalogue (59 bots, 47 parameters), parametric policy, specia
 src/ui/            controller (game loop), table, action dock, lobby, bot picker and builder, overlay, HUD,
                    review, replay, push/fold drill; remote.js and waiting.js (the multiplayer client)
 src/net/           multiplayer server: WebSocket (RFC 6455), rooms, protocol and limits
-src/data/          generated tables: heads-up equity matrix, preflop equities, bot calibration
+src/data/          generated tables: heads-up equity matrix, preflop equities, bot calibration, test-table spots
 scripts/           server, generators, bot simulation and calibration, browser checks
 tests/             node:test unit tests
 dev/               stand-alone harnesses for the lobby and the overlay

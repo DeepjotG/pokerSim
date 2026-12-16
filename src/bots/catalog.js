@@ -36,7 +36,7 @@ const num = (key, label, group, min, max, step, def, help) => ({ key, label, gro
 /** The shared parametric-policy parameters (custom-bot editor sliders). Defaults = ABC. */
 export const PARAMS = [
   // ---- Preflop
-  num('vpip', 'Hands played (VPIP)', 'Preflop', 0.02, 0.95, 0.01, 0.21, 'Target share of hands it voluntarily plays at a 6-max 100bb table (calibrated, so the measured VPIP lands near it).'),
+  num('vpip', 'Hands played (VPIP)', 'Preflop', 0.02, 0.95, 0.01, 0.21, 'The widest range of hands it considers playing. Hands it does not raise come in only as often as Limping and Flat-call opens allow, so it may play fewer: Predicted style estimates its VPIP.'),
   num('pfr', 'Preflop raises (PFR)', 'Preflop', 0, 0.9, 0.01, 0.15, 'Target share of hands it raises preflop (kept at or below VPIP); the gap is limps and calls.'),
   num('posAware', 'Position awareness', 'Preflop', 0, 1, 0.05, 0.8, 'How much its ranges widen toward the button and tighten up front (0 = same hands from every seat).'),
   {
