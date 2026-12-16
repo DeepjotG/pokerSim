@@ -459,8 +459,8 @@ export class Room {
     }
   }
 
-  _error(c, code, text) {
-    this._send(c, { t: 'error', code, text: text || ERRORS[code] || code });
+  _error(c, code, text, extra = null) {
+    this._send(c, { t: 'error', code, text: text || ERRORS[code] || code, ...(extra || {}) });
   }
 
   _toast(text, kind = 'info') {
@@ -831,7 +831,8 @@ export class Room {
     const t = this.turn;
     const seat = c.seat;
     if (seat < 0 || !s || !t || !t.human || t.seat !== seat || msg.turn !== t.id || s.isHandOver() || s.toAct !== seat || this.seats[seat].connId !== c.conn.id) {
-      return this._error(c, 'stale_turn');
+      // says which turn it answers: the player may be on a later turn by the time it arrives
+      return this._error(c, 'stale_turn', null, { turn: msg.turn });
     }
     const err = this._applyHuman(seat, msg.action);
     if (err) {
@@ -1358,15 +1359,19 @@ export class Room {
       } else if (why === 'timeout') this._toast(`${st.name} ran out of time`, 'warn');
     }
     const L = s.game.legalActions();
-    const err = this._applyHuman(seat, L && L.toCall === 0 ? { type: 'check' } : { type: 'fold' });
+    const err = this._applyHuman(seat, L && L.toCall === 0 ? { type: 'check' } : { type: 'fold' }, true);
     if (err) {
       this.log('auto action failed', err);
-      if (this._applyHuman(seat, { type: 'fold' })) this._gameOver(true); // cannot happen; never stall silently
+      if (this._applyHuman(seat, { type: 'fold' }, true)) this._gameOver(true); // cannot happen; never stall silently
     }
   }
 
-  /** Apply a human seat's action. Returns null, or the error when the action is illegal (nothing changed then). */
-  _applyHuman(seat, action) {
+  /**
+   * Apply a human seat's action. Returns null, or the error when the action is illegal (nothing changed then). `auto`:
+   * the room plays the turn itself (clock, away, lost connection); the echo says so, so the player's page does not take
+   * it for an action it sent.
+   */
+  _applyHuman(seat, action, auto = false) {
     const s = this.session;
     let rec;
     try {
@@ -1377,7 +1382,7 @@ export class Room {
     this._clearTurnTimers();
     this.turn = null;
     this.lastActivity = this.now();
-    this._broadcast(() => ({ t: 'action', rec: { seat: rec.seat, street: rec.street, action: rec.action, event: rec.event }, human: true }));
+    this._broadcast(() => ({ t: 'action', rec: { seat: rec.seat, street: rec.street, action: rec.action, event: rec.event }, human: true, ...(auto ? { auto: true } : {}) }));
     const { duration } = this._flush();
     this._step(duration);
     return null;

@@ -406,7 +406,11 @@ export class RemoteController {
 
   _onError(m) {
     if (m.code === 'stale_turn') {
-      if (this._pending && this._pending.sent) {
+      // the action was not played: the turn had passed (the server played it, the hand moved on). The error says which
+      // turn it answers; by the time it comes the player may be on a later turn, which must stay as it is.
+      const p = this._pending;
+      if (p && p.sent && (!Number.isInteger(m.turn) || m.turn === p.id)) {
+        this._dropSentDecision();
         this._pending = null;
         if (this.phase === 'hero') this.phase = 'bots';
         this._emitLocal();
@@ -554,10 +558,19 @@ export class RemoteController {
     }
   }
 
+  /** The decision built for an action that was never played (the turn had passed): it is no decision of the player's. */
+  _dropSentDecision() {
+    const d = this._sentDecision;
+    this._sentDecision = null;
+    if (d && this.decisions[this.decisions.length - 1] === d) this.decisions.pop();
+  }
+
   _onActionEcho(m) {
     const rec = m.rec;
     const own = rec.seat === this.you.seat && this.you.seat >= 0;
-    if (own && this._sentDecision && this._pending && this._pending.sent) {
+    // m.auto: the server played this turn itself, so an action this page sent for it was not played (its 'stale_turn'
+    // error follows) and must not be graded as if it were
+    if (own && !m.auto && this._sentDecision && this._pending && this._pending.sent) {
       const decision = this._sentDecision;
       this._sentDecision = null;
       decision.chosen = { ...rec.action };
@@ -577,6 +590,7 @@ export class RemoteController {
     }
     if (own) {
       // the server played this turn for us (the clock ran out, or we were away)
+      if (this._pending && this._pending.sent) this._dropSentDecision();
       this._pending = null;
       if (this.phase === 'hero') this.phase = 'bots';
     }

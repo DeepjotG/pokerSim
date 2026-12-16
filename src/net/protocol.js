@@ -26,7 +26,8 @@
 //   game     {cfg}                public game config (mode, blinds/schedule, size, names) at the start / on resume
 //   hand     {number, state, resume?}   a new hand was dealt (resume: snapshot for a (re)connecting client)
 //   update   {events, state}      after every change; events = new engine events (public by construction)
-//   action   {rec:{seat, street, action, event}, human}   one action applied (never any bot reasoning)
+//   action   {rec:{seat, street, action, event}, human, auto?}   one action applied (never any bot reasoning); auto: the
+//                                 room played a person's turn itself (clock, away, lost connection)
 //   turn     {seat, turn, deadline, timeLeft, now}       who acts now (deadline in server ms, null = no clock)
 //   yourTurn {turn, view, legal, deadline, timeLeft, now}   only to the seat to act; view = game.viewFor(seat)
 //   handEnd  {record, state}      hand record redacted for the recipient (own hole cards + showdown cards only).
@@ -35,7 +36,7 @@
 //   gameOver {standings, ended}   final standings (ended: the host ended the game early)
 //   toast    {kind, text}         'info' | 'good' | 'warn' | 'bad'
 //   pause    {paused}
-//   error    {code, text}         see ERRORS
+//   error    {code, text, turn?}  see ERRORS; stale_turn names the turn the rejected action was for
 //
 // PRIVACY: every `state` is built for the recipient's seat. Other players' hole cards appear only when tabled
 // (showdown or all-in run-out with two or more live players). Nothing coach-related is computed for anyone:
