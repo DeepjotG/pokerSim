@@ -578,11 +578,17 @@ test('gradeDecision: engine action shapes, free folds, push/fold thresholds, cha
   const openKTo = gradeDecision(kto, { type: 'raise', amount: 25 });
   assert.equal(openKTo.grade, 'inaccuracy');
   assert.match(openKTo.text, /just outside the chart/);
-  // the EV estimate likes KTo more than the chart does: the coach says which to trust
-  if (kto.bestEV.type !== kto.recommended.type) {
-    assert.ok(kto.warnings.some((w) => /chart is the better guide/.test(w)), kto.warnings.join(' | '));
-    assert.equal(kto.confidence, 'low');
-  }
+  // a pure chart answer is high confidence
+  assert.equal(kto.source, 'CHART');
+  assert.equal(kto.confidence, 'high');
+  // QJo is a 50/50 chart hand whose one-step EV estimate prefers the raise: the coach says which to trust, and the
+  // disagreement does not lower the chart's confidence below 'medium'
+  utg.hole = parseCards('QdJc');
+  const qjo = advise(utg, { detail: 'full' });
+  assert.equal(qjo.source, 'CHART');
+  assert.notEqual(qjo.bestEV.type, qjo.recommended.type);
+  assert.ok(qjo.warnings.some((w) => /chart is the better guide/.test(w)), qjo.warnings.join(' | '));
+  assert.equal(qjo.confidence, 'medium');
   // chart spots ignore the raise size; in-mix actions are 'best' or 'in-mix'
   utg.hole = parseCards('AhKh');
   const akAdv = advise(utg, { detail: 'full' });

@@ -493,6 +493,8 @@ export class RangeTracker {
     this.allIn = new Set();
     this.records = [];
     this.errors = [];
+    this.put = {}; // chips each seat has put in so far this hand, from the events processed
+    this.startStack = {}; // each seat's stack at the start of the hand
     this.lastGamma = {};
     this.statsCache = {};
     this.street = 'preflop';
@@ -505,6 +507,7 @@ export class RangeTracker {
     if (!view || !view.players) return;
     for (const p of view.players) {
       if (p.inHand === false) continue;
+      this.startStack[p.id] = (Number(p.stack) || 0) + (Number(p.contributed) || 0);
       this.live.push(p.id);
       this.base[p.id] = new Float32Array(N_COMBOS).fill(1);
       this.read[p.id] = this.statsFn ? new Float32Array(N_COMBOS).fill(1) : this.base[p.id];
@@ -554,6 +557,8 @@ export class RangeTracker {
       this._newStreet(e);
       return;
     }
+    if (e.type === 'post' || e.type === 'action') this.put[e.player] = (this.put[e.player] || 0) + (Number(e.amount) || 0);
+    else if (e.type === 'refund') this.put[e.player] = (this.put[e.player] || 0) - (Number(e.amount) || 0);
     if (e.type !== 'action' || !this.base[e.player]) return;
     const p = e.player;
     if (e.action === 'fold') {
@@ -767,8 +772,10 @@ export class RangeTracker {
       const alpha = risk / (potB + risk);
       const MDF = 1 - Math.pow(alpha, 1 / Math.max(1, nOpp));
       const req = e.toCall / Math.max(1, e.potBefore + e.toCall);
-      const me = (view.players || []).find((q) => q.id === X);
-      const spr = me ? me.stack / Math.max(1, view.pot) : 5;
+      // The caller's stack-to-pot ratio right after this call, from the events: `view` can be from later in the hand
+      // (the caller may have bet or shoved since), and a range must not depend on when the tracker was asked.
+      const start = this.startStack[X];
+      const spr = Number.isFinite(start) ? Math.max(0, start - (this.put[X] || 0)) / Math.max(1, e.potBefore + e.amount) : 5;
       const dv = new Float64Array(N_COMBOS);
       let fEV = 0;
       for (const k of live) {

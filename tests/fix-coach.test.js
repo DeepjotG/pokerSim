@@ -3,16 +3,28 @@
 //   defenders that called far too often, so a river jam into a 5bb pot showed +78bb, a 100bb open-jam with kings
 //   +21bb, and the recommended play was graded against them ("loses 70bb against go all-in").
 
+//   Second review (the trim added for COACH-4 and what it rested on):
+//   one price per bet: the strategy's own bet size was priced against a different defender than the sizes listed next
+//   to it, and differently for the bots ('fast') and the coach ('full'): -6.3bb, +0.4bb and +1.0bb for one bet. The
+//   coach then trimmed that bet and graded it a blunder while a bet half a big blind smaller stayed fine.
+//   lenses: the trim of the balanced mix leaked into the exploit lens (a warning on a mix that had not moved).
+//   ask order: a past call was priced with the caller's stack and pot at the moment the coach was asked, so the same
+//   decision got different advice depending on which earlier decisions the coach had been consulted at.
+
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Game } from '../src/game/engine.js';
 import { parseCards } from '../src/core/cards.js';
-import { advise, gradeDecision, warmUp } from '../src/strategy/advisor.js';
+import { advise, clearAdvisorCache, gradeDecision, trimLosingAggression, warmUp } from '../src/strategy/advisor.js';
 import { pushFoldChart } from '../src/strategy/pushfold.js';
 import { loadEquityMatrix } from '../src/core/hu-matrix.js';
 import { combosForClass } from '../src/core/ranges.js';
 import { nashVerdict } from '../src/ui/drill.js';
 import { Controller } from '../src/ui/controller.js';
+import { Session } from '../src/game/session.js';
+import { createBot } from '../src/bots/brain.js';
+import { RangeTracker } from '../src/strategy/rangemodel.js';
+import { preflopStrategy, spotFromHistory } from '../src/strategy/preflop.js';
 
 warmUp();
 const BB = 10;
@@ -198,21 +210,23 @@ test('COACH-7: in the push/fold drill the coach plays the drill\'s jam-or-fold g
 
 //   COACH-8: the exploit lens kept bluffing calling stations on the river (7h6h, 0.7% equity, bet 70% at -1.27bb vs
 //   check +0.03, graded 'Best') because the bluff budget only shrank and the best-response blend moved at most 35%.
-test('COACH-8: the exploit lens stops bluffing air into a credible calling-station read', () => {
-  const tracker = (profile, hands) => {
-    const neutral = { vpip: 0.5, pfr: 0.35, rfi: 0.6, limp: 0.05, threeBet: 0.1, foldTo3Bet: 0.5, fourBet: 0.04, steal: 0.5, foldToSteal: 0.5, cbet: 0.6, foldToCbet: 0.42, donk: 0.05, checkRaise: 0.08, wtsd: 0.3, wsd: 0.5, wwsf: 0.45, ftb: 0.45, afq: 0.4, af: 2 };
-    const P = { ...neutral, ...profile };
-    const prop = (p, n) => ({ k: Math.round(p * n), n, p, ci: [Math.max(0, p - 1 / Math.sqrt(n)), Math.min(1, p + 1 / Math.sqrt(n))] });
-    return {
-      tendencies(i) {
-        const src = i === 1 ? P : neutral;
-        const n = i === 1 ? hands : 0;
-        const out = { name: i === 1 ? 'Villain' : 'You', hands: n, af: src.af };
-        for (const [k, v] of Object.entries(src)) if (k !== 'af') out[k] = prop(v, Math.max(0, Math.round(n * (['vpip', 'pfr'].includes(k) ? 1 : k === 'rfi' || k === 'limp' ? 0.5 : 0.3))));
-        return out;
-      },
-    };
+/** A tracker with a fixed profile for seat `villain` after `hands` hands (everyone else: no data). */
+const tracker = (profile, hands, villain = 1) => {
+  const neutral = { vpip: 0.5, pfr: 0.35, rfi: 0.6, limp: 0.05, threeBet: 0.1, foldTo3Bet: 0.5, fourBet: 0.04, steal: 0.5, foldToSteal: 0.5, cbet: 0.6, foldToCbet: 0.42, donk: 0.05, checkRaise: 0.08, wtsd: 0.3, wsd: 0.5, wwsf: 0.45, ftb: 0.45, afq: 0.4, af: 2 };
+  const P = { ...neutral, ...profile };
+  const prop = (p, n) => ({ k: Math.round(p * n), n, p, ci: [Math.max(0, p - 1 / Math.sqrt(n)), Math.min(1, p + 1 / Math.sqrt(n))] });
+  return {
+    tendencies(i) {
+      const src = i === villain ? P : neutral;
+      const n = i === villain ? hands : 0;
+      const out = { name: i === villain ? 'Villain' : 'You', hands: n, af: src.af };
+      for (const [k, v] of Object.entries(src)) if (k !== 'af') out[k] = prop(v, Math.max(0, Math.round(n * (['vpip', 'pfr'].includes(k) ? 1 : k === 'rfi' || k === 'limp' ? 0.5 : 0.3))));
+      return out;
+    },
   };
+};
+
+test('COACH-8: the exploit lens stops bluffing air into a credible calling-station read', () => {
   const station = { vpip: 0.65, pfr: 0.08, ftb: 0.12, foldToCbet: 0.12, afq: 0.15, wtsd: 0.55, af: 0.4, foldToSteal: 0.2, threeBet: 0.02 };
   const overfolder = { vpip: 0.2, pfr: 0.14, ftb: 0.8, foldToCbet: 0.78, afq: 0.3, wtsd: 0.18, af: 1.5, foldToSteal: 0.85 };
   const aggrOf = (adv) => adv.actions.filter((a) => AGGR.has(a.type)).reduce((s, a) => s + a.freq, 0);
@@ -230,4 +244,255 @@ test('COACH-8: the exploit lens stops bluffing air into a credible calling-stati
   assert.ok(aggrOf(riverAir(overfolder, 300)) > 0.9, 'over-folder: keep bluffing');
   // a 12-hand sample is not a read: the lens stays at the baseline mix
   assert.ok(aggrOf(riverAir(station, 12)) > 0.5, 'small sample: baseline');
+});
+
+// One price per bet (second review). Heads-up, 100bb: the button opens T2o, c-bets K96 rainbow, is called, and the
+// turn 8d is checked to it. The heuristic bets its whole range 150% of the pot here.
+test('one price per bet: the same EV for bots and coach, in line with the sizes next to it', () => {
+  const g = play(rigged({ n: 2, button: 1, holes: { 1: '2cTd', 0: 'Jd9c' }, board: '9hKd6c8d3s' }), ['r2.5', 'c', 'x', 'b40', 'c', 'x']);
+  const view = g.viewFor(g.current.id);
+  assert.equal(view.seat, 1);
+  assert.equal(view.street, 'turn');
+  const pot = view.pot;
+  const full = advise(view, { detail: 'full' });
+  const fast = advise(view, { detail: 'fast' });
+  assert.equal(full.source, 'HEURISTIC');
+  const ownFast = fast.actions.find((a) => AGGR.has(a.type));
+  assert.ok(ownFast && ownFast.freq > 0.5, 'the bot bets here');
+  const own = full.actions.find((a) => a.type === ownFast.type && a.to === ownFast.to);
+  assert.ok(own, 'the coach lists the bot\'s size');
+  // the bot and the coach price it the same (it was +0.4bb against -6.3bb)
+  assert.ok(Math.abs(own.ev - ownFast.ev) < 1e-6, `fast ${ownFast.ev / BB}bb, full ${own.ev / BB}bb`);
+  assert.ok(Math.abs(own.freq - ownFast.freq) < 1e-9, 'and play it as often');
+  // and it sits between the sizes listed next to it (it was 7bb below both)
+  const sized = full.actions.filter((a) => AGGR.has(a.type) && a.type !== 'allin' && Number.isFinite(a.ev)).sort((x, y) => x.to - y.to);
+  const k = sized.indexOf(own);
+  const lo = sized[k - 1];
+  const hi = sized[k + 1] || full.actions.find((a) => a.type === 'allin');
+  assert.ok(lo && hi, 'priced sizes on both sides');
+  const line = lo.ev + ((own.to - lo.to) / (hi.to - lo.to)) * (hi.ev - lo.ev);
+  assert.ok(Math.abs(own.ev - line) < 0.1 * pot, `own ${own.ev / BB}bb against ${line / BB}bb from its neighbours`);
+  assert.ok(!full.warnings.some((w) => /moved to the passive play/.test(w)), 'nothing to trim');
+  // grades: the coach's size and bets a few chips off it are the coach's play, not a blunder next to a 'fine'
+  for (const amount of [own.to, own.to - 5, own.to + 5, lo.to]) {
+    const gr = gradeDecision(full, { type: 'raise', amount });
+    assert.ok(['best', 'in-mix', 'fine'].includes(gr.grade), `bet ${amount}: ${gr.grade} (${gr.text})`);
+  }
+  assert.equal(gradeDecision(full, { type: 'raise', amount: own.to }).grade, 'best');
+});
+
+// The same invariant on whatever unopened spots a few seeded bot games reach.
+test('one price per bet: every unopened postflop spot of seeded bot games', () => {
+  const bots = [['tag', 'lag'], ['station', 'maniac'], ['abc', 'fish', 'tag']];
+  let spots = 0;
+  let worst = 0;
+  for (const [n, lineup] of bots.entries()) {
+    const s = new Session(
+      { mode: 'cash', seats: lineup.map((id, i) => ({ name: `${id}${i}`, botId: id })), smallBlind: BB / 2, bigBlind: BB, startingStack: (n === 1 ? 40 : 100) * BB, seed: 600 + n, autoRebuy: true },
+      { botFactory: (cfg, o) => createBot(cfg, o) },
+    );
+    let taken = 0;
+    for (let h = 0; h < 40 && taken < 12; h++) {
+      s.startHand();
+      for (let guard = 0; !s.isHandOver() && guard < 300; guard++) {
+        const view = s.game.viewFor(s.toAct);
+        if (taken < 12 && view.seat === 0 && view.board.length >= 3 && view.legal.toCall === 0 && view.legal.canRaise) {
+          const full = advise(view, { detail: 'full' });
+          const fast = advise(view, { detail: 'fast' });
+          if (full.source === 'HEURISTIC' && fast.source === 'HEURISTIC') {
+            taken++;
+            spots++;
+            const id = `${lineup.join(',')} hand ${view.handNumber} ${view.street}`;
+            for (const a of fast.actions) {
+              const b = full.actions.find((x) => x.type === a.type && (x.to || 0) === (a.to || 0));
+              if (!b || !Number.isFinite(a.ev)) continue;
+              assert.ok(Math.abs(a.ev - b.ev) < 1e-6, `${id}: ${a.type} ${a.to || ''} costs ${a.ev / BB}bb for the bot and ${b.ev / BB}bb for the coach`);
+            }
+            const sized = full.actions.filter((a) => AGGR.has(a.type) && a.type !== 'allin' && Number.isFinite(a.ev)).sort((x, y) => x.to - y.to);
+            const own = sized.find((a) => a.parts);
+            const k = sized.indexOf(own);
+            if (own && sized[k - 1] && sized[k + 1]) {
+              const lo = sized[k - 1];
+              const hi = sized[k + 1];
+              const line = lo.ev + ((own.to - lo.to) / (hi.to - lo.to)) * (hi.ev - lo.ev);
+              worst = Math.max(worst, Math.abs(own.ev - line) / view.pot);
+              assert.ok(Math.abs(own.ev - line) < 0.25 * view.pot, `${id}: bet ${own.to} at ${own.ev / BB}bb, its neighbours say ${line / BB}bb`);
+            }
+          }
+        }
+        s.botAct();
+      }
+    }
+  }
+  assert.ok(spots >= 20, `only ${spots} spots`);
+  assert.ok(worst < 0.25, String(worst));
+});
+
+// Lenses (second review). The big blind holds four-high on Q-J-T and faces a half-pot c-bet: the heuristic
+// bluff-raises it about half the time, at an estimated loss of more than half the pot, and the coach trims that.
+test('the trim acts on the lens on screen: no warning on a mix that did not move, no cap from the trimmed baseline', () => {
+  const spot = () => {
+    const g = play(rigged({ n: 2, button: 1, holes: { 0: '4h3s', 1: '2hKd' }, board: 'QhJcTs7d2c' }), ['r2.5', 'c', 'x', 'b50']);
+    const view = g.viewFor(g.current.id);
+    assert.equal(view.seat, 0);
+    return view;
+  };
+  const aggr = (adv) => adv.actions.filter((a) => AGGR.has(a.type)).reduce((t, a) => t + a.freq, 0);
+  const warned = (adv) => adv.warnings.some((w) => /moved to the passive play/.test(w));
+  const tv = (A, B) => Math.max(...A.actions.map((a) => Math.abs(a.freq - ((B.actions.find((b) => b.type === a.type && (b.to || 0) === (a.to || 0)) || { freq: 0 }).freq))));
+  // balanced: the bot keeps its bluff-raise, the coach drops it and says so
+  const bot = advise(spot(), { detail: 'fast' });
+  const coach = advise(spot(), { detail: 'full' });
+  assert.ok(aggr(bot) > 0.3, `the heuristic bluff-raises here (${aggr(bot)})`);
+  assert.equal(aggr(coach), 0);
+  assert.ok(warned(coach));
+  for (const profile of [{}, { vpip: 0.65, pfr: 0.08, ftb: 0.12, foldToCbet: 0.12, afq: 0.15, wtsd: 0.55, af: 0.4 }]) {
+    const ctx = { tracker: tracker(profile, 200), history: [], mode: 'exploit', lambda: 0.7, seat: 0 };
+    const lens = advise(spot(), { ...ctx, detail: 'full' });
+    const lensBot = advise(spot(), { ...ctx, detail: 'fast' });
+    // the warning belongs to a mix that moved by a point or more (it was shown on an unchanged exploit mix)
+    assert.equal(warned(lens), tv(lens, lensBot) >= 0.01, `warning ${warned(lens)}, lens moved ${tv(lens, lensBot)}`);
+    // the label says EXPLOIT only when the lens differs from the balanced lens
+    assert.equal(lens.source === 'EXPLOIT', tv(lens, coach) > 0.01, `source ${lens.source}, differs by ${tv(lens, coach)}`);
+    const sum = lens.actions.reduce((t, a) => t + a.freq, 0);
+    assert.ok(Math.abs(sum - 1) < 1e-9);
+  }
+});
+
+// The same two rules on the spots of a seeded game with a real tracker: the exploit lens and the exploit bot agree
+// unless the coach says it trimmed (or the balanced answer came from the river solver, which only the coach runs).
+test('exploit lens and exploit bot agree unless the coach trimmed', () => {
+  const lineup = ['station', 'maniac'];
+  const s = new Session(
+    { mode: 'cash', seats: lineup.map((id, i) => ({ name: `${id}${i}`, botId: id })), smallBlind: BB / 2, bigBlind: BB, startingStack: 40 * BB, seed: 9001, autoRebuy: true },
+    { botFactory: (cfg, o) => createBot(cfg, o) },
+  );
+  const tv = (A, B) => Math.max(...A.actions.map((a) => Math.abs(a.freq - ((B.actions.find((b) => b.type === a.type && (b.to || 0) === (a.to || 0)) || { freq: 0 }).freq))));
+  let spots = 0;
+  for (let h = 0; h < 60 && spots < 25; h++) {
+    s.startHand();
+    for (let guard = 0; !s.isHandOver() && guard < 300; guard++) {
+      if (h >= 12 && s.toAct === 1 && spots < 25) {
+        const view = s.game.viewFor(1);
+        const ctx = { tracker: s.trackerView, history: s.publicHistory, lambda: 0.7, mode: 'exploit' };
+        const lens = advise(view, { ...ctx, detail: 'full' });
+        if (view.street !== 'preflop') {
+          const lensBot = advise(view, { ...ctx, detail: 'fast' });
+          const balanced = advise(view, { ...ctx, mode: 'balanced', detail: 'full' });
+          const trimmedNote = lens.warnings.some((w) => /moved to the passive play/.test(w));
+          const id = `hand ${view.handNumber} ${view.street}`;
+          if (!trimmedNote && balanced.source !== 'RIVER_SOLVER') assert.ok(tv(lens, lensBot) <= 0.01, `${id}: lens and bot differ by ${tv(lens, lensBot)}`);
+          if (trimmedNote) assert.ok(tv(lens, lensBot) >= 0.005, `${id}: a trim note on a lens that equals the bot's mix`);
+          assert.equal(lens.source === 'EXPLOIT', tv(lens, balanced) > 0.01, `${id}: source ${lens.source}`);
+          spots++;
+        }
+      }
+      s.botAct();
+    }
+  }
+  assert.ok(spots >= 15, `only ${spots} spots`);
+});
+
+// The trim itself: how much it moves, and that it reports it.
+test('the clear-loser trim: partial below the full-cut margin, leftovers under 2% go too, nothing without a passive play', () => {
+  const S = { pot: 100, bb: 10, heroBet: 0, currentBet: 0, callAmount: 0 };
+  const core = { street: 'river', source: 'HEURISTIC', baseSource: 'HEURISTIC', realization: 1, solver: null };
+  // sure: a bet with no EV band (always folds out the caller, so neither estimate error moves it): the margin is the
+  // 10% of the pot floor. wide: a bluff called half the time, whose band is several times that.
+  const sure = { foldEquity: 1, equityWhenCalled: 0.75, realization: 1 };
+  const wide = { foldEquity: 0.5, equityWhenCalled: 0, realization: 1 };
+  const mix = (betEV, betFreq = 0.6, parts = sure) => [
+    { type: 'check', freq: 1 - betFreq, ev: 20 },
+    { type: 'bet', to: 50, freq: betFreq, ev: betEV, parts },
+  ];
+  // a loss of 9% of the pot is inside the margin: untouched
+  let a = mix(11);
+  assert.equal(trimLosingAggression(a, S, core), 0);
+  assert.equal(a[1].freq, 0.6);
+  // halfway to the full cut (the margin plus a further 20% of the pot): half of the bet moves to the check
+  a = mix(0);
+  assert.ok(Math.abs(trimLosingAggression(a, S, core) - 0.3) < 1e-9);
+  assert.ok(Math.abs(a[1].freq - 0.3) < 1e-9 && Math.abs(a[0].freq - 0.7) < 1e-9);
+  // beyond it: all of it
+  a = mix(-15);
+  assert.ok(Math.abs(trimLosingAggression(a, S, core) - 0.6) < 1e-9);
+  assert.equal(a[1].freq, 0);
+  assert.ok(Math.abs(a[0].freq - 1) < 1e-9);
+  // a leftover under the 2% merge threshold goes too (a 3% bluff trimmed by half does not stay at 1.5%)
+  a = mix(0, 0.03);
+  assert.ok(Math.abs(trimLosingAggression(a, S, core) - 0.03) < 1e-9);
+  assert.equal(a[1].freq, 0);
+  // an uncertain bet needs a bigger loss: 15% of the pot trims the sure bet and leaves the wide-band bluff alone
+  a = mix(5);
+  assert.ok(trimLosingAggression(a, S, core) > 0.1);
+  a = mix(5, 0.6, wide);
+  assert.equal(trimLosingAggression(a, S, core), 0);
+  // the frequency goes to the best passive play
+  a = [{ type: 'fold', freq: 0.1, ev: 0 }, { type: 'call', freq: 0.1, ev: 12 }, { type: 'raise', to: 150, freq: 0.8, ev: -40, parts: sure }];
+  assert.ok(Math.abs(trimLosingAggression(a, { ...S, currentBet: 50, callAmount: 50 }, core) - 0.8) < 1e-9);
+  assert.ok(Math.abs(a[1].freq - 0.9) < 1e-9 && a[0].freq === 0.1);
+  // no passive play with an EV: nothing to move to
+  assert.equal(trimLosingAggression([{ type: 'bet', to: 50, freq: 1, ev: -50, parts: sure }], S, core), 0);
+});
+
+// COACH-9 (chart confidence), which had no test: a pure chart answer is 'high', a mixed one 'medium', never 'low'.
+test('COACH-9: chart answers are high confidence when pure, medium when mixed, whatever the EV estimate says', () => {
+  const g = new Game({ seats: Array.from({ length: 6 }, (_, i) => ({ name: `p${i}` })), smallBlind: BB / 2, bigBlind: BB, startingStack: 100 * BB, seed: 11, autoRebuy: true });
+  g.startHand();
+  const view = g.viewFor(g.current.id);
+  const seen = { high: 0, medium: 0 };
+  for (const cls of ['AA', 'AKs', 'KTo', '72o', 'QJo', 'K8s', 'T8s', '55', 'A5s']) {
+    view.hole = combosForClass(cls)[0];
+    const adv = advise(view, { detail: 'full' });
+    assert.equal(adv.source, 'CHART', cls);
+    const top = Math.max(adv.actions.filter((a) => a.type === 'fold').reduce((t, a) => t + a.freq, 0), adv.actions.filter((a) => AGGR.has(a.type)).reduce((t, a) => t + a.freq, 0), adv.actions.filter((a) => a.type === 'call' || a.type === 'check').reduce((t, a) => t + a.freq, 0));
+    assert.equal(adv.confidence, top >= 0.9 ? 'high' : 'medium', `${cls}: ${adv.confidence} with ${top}`);
+    seen[adv.confidence]++;
+  }
+  assert.ok(seen.high >= 4 && seen.medium >= 1, JSON.stringify(seen));
+});
+
+// Ask order (second review). The big blind calls a flop bet with 95bb behind, then check-raises all-in on the turn.
+// Its flop call used to be priced with whatever it had behind when the coach was next asked: 95bb if that was before
+// the shove, nothing if it was after.
+test('a call is priced at the time of the call: ranges and advice do not depend on when the coach was asked', () => {
+  const hand = () => {
+    const g = rigged({ n: 2, button: 1, holes: { 1: 'AhJd', 0: '9c9d' }, board: 'Jc7s2h5d3c' });
+    const views = [];
+    for (const t of ['r2.5', 'c', 'x', 'b50', 'c', 'x', 'b75', 'r100']) {
+      if (g.current.id === 1) views.push(g.viewFor(1));
+      play(g, [t]);
+    }
+    const target = g.viewFor(g.current.id);
+    assert.equal(target.seat, 1);
+    assert.equal(target.street, 'turn');
+    assert.equal(target.players[0].stack, 0, 'the big blind is all-in');
+    return { views, target };
+  };
+  const { views, target } = hand();
+  assert.equal(views.length, 3);
+  const tracker = () => new RangeTracker({ preflopStrategy: (spot) => preflopStrategy(spot), spotFromHistory });
+  const cold = tracker();
+  cold.update(target);
+  const ref = cold.range(0);
+  assert.ok(ref.some((w) => w > 0 && w < 0.999), 'the range was narrowed');
+  for (let mask = 1; mask < 1 << views.length; mask++) {
+    const warm = tracker();
+    for (let i = 0; i < views.length; i++) if (mask & (1 << i)) warm.update(views[i]);
+    warm.update(target);
+    const r = warm.range(0);
+    let d = 0;
+    for (let k = 0; k < r.length; k++) d = Math.max(d, Math.abs(r[k] - ref[k]));
+    assert.ok(d < 1e-6, `asked at ${views.filter((_, i) => mask & (1 << i)).map((v) => v.street).join('+')} first: the big blind's range differs by ${d}`);
+  }
+  // and the advice with it
+  clearAdvisorCache();
+  const coldAdv = advise(target, { detail: 'full' });
+  clearAdvisorCache();
+  for (const v of views) advise(v, { detail: 'full' });
+  const warmAdv = advise(target, { detail: 'full' });
+  for (const a of coldAdv.actions) {
+    const b = warmAdv.actions.find((x) => x.type === a.type && (x.to || 0) === (a.to || 0));
+    assert.ok(b && Math.abs(a.freq - b.freq) < 1e-6 && Math.abs((a.ev || 0) - (b.ev || 0)) < 1e-6, `${a.type}: ${a.freq} at ${a.ev} cold, ${b && b.freq} at ${b && b.ev} warm`);
+  }
 });

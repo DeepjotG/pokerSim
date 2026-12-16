@@ -26,7 +26,10 @@
 // Multiway pots use an independence approximation (equities = product of per-opponent win shares;
 // MDF split per defender). Heads-up rivers can use the CFR+ river solver (riversolver.js) when the
 // time budget allows; it replaces the heuristic only when it converges (< 1% pot exploitability).
-// EVs are one-step model estimates (equity x realization), not solver values.
+// EVs are one-step model estimates (equity x realization), not solver values. Every bet size, the strategy's own
+// and the alternatives shown for comparison, is priced against the same defender (pricingDefence): it faces the
+// hero's actual betting range and continues with its strongest hands, between 95% and 100% of that size's MDF.
+// The price does not depend on `detail`, so a bot ('fast') and the coach ('full') see the same EV for the same bet.
 //
 // ------------------------------------------------------------------------------------------------
 // postflopMix(ctx) -> { actions, source, details }          (never throws; degrades to a simple rule)
@@ -310,7 +313,7 @@ function blockedShare(cm, R, k) {
  * Exported for the coach (range splits) and the tests.
  */
 export function rangeStrategy(input) {
-  const { view, table, H, Vs, sc, hk, tweaks = {}, detail = 'fast' } = input;
+  const { view, table, H, Vs, sc, hk, tweaks = {} } = input;
   const street = view.street;
   const legal = view.legal;
   const nOpp = Vs.length;
@@ -435,7 +438,7 @@ function chooseBetSize(view, sc, f, tex, tweaks) {
 }
 
 function unopenedPlan(input, b) {
-  const { view, table, H, Vs, sc, tweaks = {}, detail = 'fast' } = input;
+  const { view, table, H, Vs, sc, tweaks = {} } = input;
   const street = view.street;
   const legal = view.legal;
   const { eH, npH, sdvH, dH, eVs, R, features: f, tex, WH, edgeB, edgeE } = b;
@@ -486,6 +489,7 @@ function unopenedPlan(input, b) {
   let WVbet = 0;
   let WB = 0;
   let WM = 0;
+  let Hb = null;
   for (let pass = 0; pass < passes; pass++) {
     eqD = sweepMulti(table, Ds.map((d) => d.D)).eq;
     mv = new Float64Array(N_COMBOS);
@@ -532,16 +536,25 @@ function unopenedPlan(input, b) {
       }
     }
     pBet = new Float64Array(N_COMBOS);
-    const Hb = new Float32Array(N_COMBOS);
+    Hb = new Float32Array(N_COMBOS);
     for (const k of table.liveList) {
       const p = mv[k] * (1 - mt[k]) + (1 - mv[k]) * (mb[k] + (1 - mb[k]) * mm[k]);
       pBet[k] = canBet ? clamp(p, 0, 1) : 0;
       Hb[k] = H[k] * pBet[k];
     }
-    if (pass < passes - 1 || detail === 'full') {
+    if (pass < passes - 1) {
       const eVb = sweep(table, Hb);
       Ds = Vs.map((V, j) => defend(j, eVb));
     }
+  }
+  // what the bet is priced against (the same rule in 'fast' and 'full', and for the alternative sizes)
+  let price = null;
+  let eVbet = null;
+  if (canBet) {
+    let betMass = 0;
+    for (const k of table.liveList) betMass += Hb[k];
+    eVbet = sweep(table, betMass > 0 ? Hb : H);
+    price = pricingDefence(table, Vs, eVbet, sAct);
   }
   const pCheck = new Float64Array(N_COMBOS);
   for (const k of table.liveList) pCheck[k] = 1 - pBet[k];
@@ -554,6 +567,8 @@ function unopenedPlan(input, b) {
     actions,
     eH,
     eqD,
+    price,
+    eVbet,
     R,
     Ds,
     Vs,
@@ -573,7 +588,7 @@ function unopenedPlan(input, b) {
       tau,
       mdf: mdfEach,
       reqV,
-      defendShare: Ds.map((d) => d.share),
+      defendShare: (price ? price.Ds : Ds).map((d) => d.share),
       betFreq,
       valueShare: WVbet + WB + WM > 0 ? WVbet / (WVbet + WB + WM) : 0,
       bluffShare: WVbet + WB + WM > 0 ? WB / (WVbet + WB + WM) : 0,
@@ -729,6 +744,29 @@ function facingPlan(input, b) {
 
 // ---------------------------------------------------------------- EVs for the actual combo
 
+/**
+ * The defence a bet of s x pot is priced against, for the strategy's own size and the alternative sizes alike.
+ * Each villain faces the hero's actual betting range (eVbet = the villains' equities against that range) and
+ * continues with its strongest hands against it: at most that size's MDF (the most a defender calls against a
+ * balanced range of that size) and at least 95% of it.
+ * Why not the plan's own defender (unopenedPlan `defend`, which lets every hand above the pot-odds price call):
+ * that one is a fixed-point device for choosing the value threshold. As a price it made one bet cost several big
+ * blinds more or less than a bet a few chips smaller, and it differed between detail 'fast' and 'full'.
+ * Returns { Ds: [{ D, share }], eqD } (eqD = the hero's equities against the callers).
+ */
+function pricingDefence(table, Vs, eVbet, s) {
+  const mdfEach = Vs.length > 1 ? 1 - Math.pow(s / (1 + s), 1 / Vs.length) : mdf(s);
+  const Ds = Vs.map((V) => {
+    const WV = liveMass(table, V);
+    const share = clamp(shareAbove(table, V, eVbet, bluffShare(s)), 0.95 * mdfEach, mdfEach);
+    const m = weightedMembership(table, V, eVbet, share * WV, POLICY.edgeBudget * WV);
+    const D = new Float32Array(N_COMBOS);
+    for (const c of table.liveList) D[c] = V[c] * m[c];
+    return { D, share };
+  });
+  return { Ds, eqD: sweepMulti(table, Ds.map((d) => d.D)).eq };
+}
+
 function foldProbability(table, plan, j, k) {
   const V = plan.Vs[j];
   const D = plan.Ds[j].D;
@@ -779,7 +817,7 @@ export function rangeMix(ctx) {
   if (!table || boardKey(table.board) !== boardKey(view.board)) {
     table = getStreetTable({ key: view.handId ?? 'nohand', seedKey: stableHandKey(view), board: view.board, ranges: [H, ...Vs], include: hk >= 0 ? [hk] : [], runouts: ctx.runouts });
   }
-  const plan = rangeStrategy({ view, table, H, Vs, sc, hk, tweaks: ctx.tweaks || {}, detail: ctx.detail || 'fast' });
+  const plan = rangeStrategy({ view, table, H, Vs, sc, hk, tweaks: ctx.tweaks || {} });
   const actions = plan.actions.map((a) => {
     const type = a.kind === 'bet' || a.kind === 'raise' ? (a.to >= view.legal.maxRaiseTo ? 'allin' : a.kind) : a.kind;
     return { type, to: a.to, sizeFrac: a.s, p: a.p };
@@ -939,7 +977,7 @@ function postflopMixInner(ctx, t0) {
     return finishSolved(ctx, view, sc, solved, warnings, { t0, tTable });
   }
 
-  const plan = rangeStrategy({ view, table, H, Vs, sc, hk, tweaks, detail });
+  const plan = rangeStrategy({ view, table, H, Vs, sc, hk, tweaks });
   const tPlan = now();
 
   // ---- actions for the real combo + EV estimates
@@ -956,7 +994,7 @@ function postflopMixInner(ctx, t0) {
     if (plan.actions[1]) {
       const a = plan.actions[1];
       const act = betAction(view, a.to, 'bet');
-      const e = evBet(table, plan, view, k, a.to - (view.bet || 0), ctx, sc);
+      const e = evBet(table, { Vs: plan.Vs, Ds: plan.price.Ds, eqD: plan.price.eqD }, view, k, a.to - (view.bet || 0), ctx, sc);
       out.push({ ...act, freq: pB, ev: e.ev, parts: { foldEquity: e.foldProb, equityWhenCalled: e.equityWhenCalled, realization: e.realization } });
       evs.push({ ...act, ev: e.ev, freq: pB });
       if (detail === 'full' && legal.canRaise) addAlternativeBets(ctx, table, plan, view, sc, k, evs);
@@ -974,7 +1012,7 @@ function postflopMixInner(ctx, t0) {
     if (plan.actions[2]) {
       const a = plan.actions[2];
       const act = betAction(view, a.to, 'raise');
-      const evR = evRaise(table, plan, view, sc, k, a.to, detail);
+      const evR = evRaise(table, plan, view, sc, k, a.to);
       out.push({ ...act, freq: pR, ev: evR });
       evs.push({ ...act, ev: evR, freq: pR });
     }
@@ -1023,7 +1061,7 @@ function offRangeGuard(out, H, table, k) {
   return moved > 0;
 }
 
-function evRaise(table, plan, view, sc, k, to, detail) {
+function evRaise(table, plan, view, sc, k, to) {
   const legal = view.legal;
   const pot = view.pot;
   const A = to - (view.bet || 0); // chips hero adds
@@ -1058,48 +1096,24 @@ function evRaise(table, plan, view, sc, k, to, detail) {
 }
 
 /**
- * EV estimates of bet sizes the strategy does not use (frequency 0, shown for comparison). Each size is priced
- * against a defender that faces the hero's actual betting range and continues with its strongest hands against
- * it, at most that size's MDF (the most a defender calls against a balanced range of that size) and at least 95%
- * of it. Ranking defenders by equity against the hero's WHOLE range and letting every hand above the price call
- * (the earlier rule) had most of the defender's range call a 20x-pot jam, pricing it at many times the pot.
+ * EV estimates of bet sizes the strategy does not use (frequency 0, shown for comparison), priced by the same rule
+ * as the strategy's own size (pricingDefence), so the EV table is smooth in the size. Ranking defenders by equity
+ * against the hero's WHOLE range and letting every hand above the price call (the first rule) had most of the
+ * defender's range call a 20x-pot jam, pricing it at many times the pot.
  */
 function addAlternativeBets(ctx, table, plan, view, sc, k, evs) {
   const legal = view.legal;
   const pot = view.pot;
   const sizes = [0.33, 0.75, 1.25];
   const seen = new Set(evs.filter((a) => a.to).map((a) => a.to));
-  const pBet = plan.actions[1] && plan.actions[1].p;
-  let Hb = null;
-  if (pBet) {
-    Hb = new Float32Array(N_COMBOS);
-    let any = 0;
-    for (const c of table.liveList) {
-      Hb[c] = plan.H[c] * pBet[c];
-      any += Hb[c];
-    }
-    if (!(any > 0)) Hb = null;
-  }
-  const eVbet = sweep(table, Hb || plan.H);
   const targets = sizes.map((s) => snapAmount((view.bet || 0) + s * pot, legal));
   targets.push(legal.maxRaiseTo);
   for (const to of targets) {
     if (seen.has(to)) continue;
     seen.add(to);
     const added = to - (view.bet || 0);
-    const s = added / Math.max(1, pot);
-    const Ds = plan.Vs.map((V) => {
-      const WV = liveMass(table, V);
-      const mdfEach = plan.Vs.length > 1 ? 1 - Math.pow(s / (1 + s), 1 / plan.Vs.length) : mdf(s);
-      const share = clamp(shareAbove(table, V, eVbet, bluffShare(s)), 0.95 * mdfEach, mdfEach);
-      const m = weightedMembership(table, V, eVbet, share * WV, POLICY.edgeBudget * WV);
-      const D = new Float32Array(N_COMBOS);
-      for (const c of table.liveList) D[c] = V[c] * m[c];
-      return { D, share };
-    });
-    const eqD = sweepMulti(table, Ds.map((d) => d.D)).eq;
-    const tmp = { Vs: plan.Vs, Ds, eqD };
-    const e = evBet(table, tmp, view, k, added, ctx, sc);
+    const d = pricingDefence(table, plan.Vs, plan.eVbet, added / Math.max(1, pot));
+    const e = evBet(table, { Vs: plan.Vs, Ds: d.Ds, eqD: d.eqD }, view, k, added, ctx, sc);
     evs.push({ ...betAction(view, to, 'bet'), ev: e.ev, evBB: e.ev / (view.bigBlind || 1), freq: 0 });
   }
 }
@@ -1119,7 +1133,7 @@ function buildDetails(ctx, view, sc, plan, k, evs, warnings, tm, solved) {
     hand.inValue = plan.mv[k];
     hand.inBluff = (1 - plan.mv[k]) * plan.mb[k];
     hand.trap = plan.mv[k] * plan.mt[k];
-    hand.equityVsDefence = plan.eqD[k];
+    hand.equityVsDefence = (plan.price ? plan.price.eqD : plan.eqD)[k]; // against the callers the bet is priced with
   } else {
     hand.defendScore = plan.DV[k];
     hand.inDefence = plan.mDef[k];

@@ -133,6 +133,7 @@ export const COACH = {
   sigmaE: { preflop: 0.03, flop: 0.07, turn: 0.05, river: 0.03 }, // equity uncertainty: range model (+ flop sampling)
   squeezeCost: 0.03, // preflop call: share of the final pot lost per player still to act (preflop.js's rule)
   shallowBB: 25, // preflop: no EV estimate for non-all-in raises at this effective depth or less (see preflopEVs)
+  trimNote: 0.01, // the clear-loser trim is mentioned when it moved at least this much frequency
 };
 
 const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
@@ -1065,9 +1066,16 @@ function postflopCore(view, S, o, hc, rng) {
     return baseList;
   };
   if (full || !exploitActive) baseline();
+  const aggrShare = (list) => list.filter((a) => AGGR.has(a.type)).reduce((s, a) => s + a.freq, 0);
+  const bandCoreOf = (pm) => ({ street: view.street, baseSource: pm.source, source: pm.source, realization: pm.details && pm.details.hand && fin(pm.details.hand.realization) ? pm.details.hand.realization : 1, solver: null });
+  // The coach ('full') drops a bet that its own table prices as a clear loser, in whichever lens is on screen
+  // (trimLosingAggression). The exploit blend below still reads the policy's own bet share (policyAggr), which is
+  // what an exploit bot ('fast', never trimmed) plays from.
+  let policyAggr = null;
+  let trimmed = 0;
   if (full && pmB && pmB.source === 'HEURISTIC') {
-    const bandCore = { street: view.street, baseSource: pmB.source, source: pmB.source, realization: pmB.details && pmB.details.hand && fin(pmB.details.hand.realization) ? pmB.details.hand.realization : 1, solver: null };
-    if (trimLosingAggression(baseList, S, bandCore)) warnings.push('Part of the range bet moved to the passive play: for this hand the estimate prices that bet clearly below checking or folding');
+    policyAggr = aggrShare(baseList);
+    trimmed = trimLosingAggression(baseList, S, bandCoreOf(pmB));
   }
   let final = baseList;
   let pmF = pmB;
@@ -1079,12 +1087,14 @@ function postflopCore(view, S, o, hc, rng) {
     const readRanges = base.map((v) => ({ seat: v.seat, range: readMap.get(v.seat) || v.range }));
     const pmX = postflopMix({ ...common, villainRanges: readRanges, tweaks: ex.tweaks, read: ex.read, lambda: ex.lambdaResp, mode: 'exploit', solver: 'off' });
     const xList = postflopActions(pmX, S);
-    const baselineAggr = () => baseline().filter((a) => AGGR.has(a.type)).reduce((s, a) => s + a.freq, 0);
+    const baselineAggr = () => (policyAggr !== null ? policyAggr : aggrShare(baseline()));
     const eq = pmX.details && pmX.details.hand ? pmX.details.hand.equity : null;
     // The best response chooses among the policy's own candidates (its sizes plus check/call/fold), so the exploit
-    // bot ('fast') and the coach ('full', which prices extra sizes) recommend the same mix.
+    // bot ('fast') and the coach ('full', which prices extra sizes) start from the same mix; the coach then applies
+    // the same clear-loser trim as in the balanced lens, so a lens with no read to act on shows the balanced mix.
     const cands = xList.filter((a) => !a.alt);
     const blended = bestResponseBlend(cands, { pot: S.pot, w: o.lambda * ex.strength * EXPLOIT.brShare, equity: eq, required: S.required, baselineAggr, cutLosing: lossCutShare(ex.strength) });
+    trimmed = full && pmX.source === 'HEURISTIC' ? trimLosingAggression(blended, S, bandCoreOf(pmX)) : 0;
     const exList = mergeTiny([...blended, ...xList.filter((a) => a.alt)]);
     // baselineActions is null when a 'fast' decision never needed the baseline mix
     exploit = { actions: exList, baselineActions: baseList, lambda: o.lambda, strength: ex.strength, notes: ex.notes };
@@ -1101,6 +1111,8 @@ function postflopCore(view, S, o, hc, rng) {
       ? { actions: baseList.map((a) => ({ ...a })), baselineActions: baseList, lambda: o.lambda, strength: 0, notes: ex.notes }
       : { actions: null, baselineActions: null, lambda: o.lambda, strength: ex.strength, notes: ex.notes };
   }
+  // said only when the mix on screen moved by a point or more
+  if (trimmed >= COACH.trimNote) warnings.unshift('Part of the range bet moved to the passive play: for this hand the estimate prices that bet clearly below checking or folding');
   const det = pmF.details || {};
   for (const w of det.warnings || []) if (!warnings.includes(w)) warnings.push(w);
 
@@ -1612,20 +1624,23 @@ function icmNumbers(view, S, o) {
 }
 
 /**
- * COACH-4: the balanced postflop heuristic picks one bet size for its whole betting range and hands it to bluffs and
- * medium hands too, so a single hand can get a bet (a 150% overbet with ten-high, an 86% jam with five-high) that the
- * coach's own one-step estimate prices far below checking or folding. A bet or raise that loses more than
+ * The clear-loser trim. The postflop heuristic picks one bet or raise size for its whole betting range and hands it
+ * to bluffs and medium hands too, so a single hand can get a bet that the coach's own one-step estimate prices far
+ * below checking, calling or folding (an 86% jam with five-high). A bet or raise that loses more than
  * max(10% of the pot, 2x its EV band) against the best passive play gives up part of its frequency to that play (all
- * of it once the loss reaches 30% of the pot more), so the mix keeps the near-break-even bluffs a balanced range needs
- * and drops the clear losers. Charts, push/fold solutions, the river solver and the exploit lens (its own cut) are
- * left alone, and so are the bots (detail 'fast'). Mutates `actions`; returns true if it moved any.
+ * of it once the loss is a further 20% of the pot beyond that margin), so the mix keeps the near-break-even bluffs a
+ * balanced range needs and drops the clear losers. What is left of a trimmed action below the merge threshold goes
+ * too. It runs on the heuristic's mix in the lens on screen, detail 'full' only: charts, push/fold solutions, the
+ * river solver and the bots (detail 'fast') are left alone. Every size is priced by one rule (postflop.js
+ * pricingDefence), so a size next to a trimmed one is priced, and graded, about the same.
+ * Mutates `actions`; returns the frequency it moved (0 when none). Exported for the tests.
  */
-function trimLosingAggression(actions, S, bandCore) {
+export function trimLosingAggression(actions, S, bandCore) {
   const pot = Math.max(S.pot, S.bb);
   const passives = actions.filter((a) => !AGGR.has(a.type) && fin(a.ev));
-  if (!passives.length) return false;
+  if (!passives.length) return 0;
   const best = passives.reduce((b, a) => (a.ev > b.ev ? a : b));
-  let moved = false;
+  let moved = 0;
   for (const a of actions) {
     if (!AGGR.has(a.type) || !(a.freq > 0) || !fin(a.ev)) continue;
     const b = evBand(a, bandCore, S);
@@ -1633,10 +1648,11 @@ function trimLosingAggression(actions, S, bandCore) {
     const margin = Math.max(0.1, (2 * band) / pot);
     const loss = (best.ev - a.ev) / pot;
     if (!(loss > margin)) continue;
-    const k = clamp((loss - margin) / 0.2, 0, 1);
+    let k = clamp((loss - margin) / 0.2, 0, 1);
+    if (a.freq * (1 - k) < COACH.mergeBelow) k = 1;
     best.freq += k * a.freq;
+    moved += k * a.freq;
     a.freq *= 1 - k;
-    moved = true;
   }
   return moved;
 }
@@ -1822,6 +1838,8 @@ function interpolateEV(cands, to) {
  *     folding 85%+ equity: blunder
  *   Uncertainty: when the chosen action's evHigh reaches the best action's evLow, an EV-based grade is at worst
  *   'fine'.
+ *   Sizes: a bet or raise within 25% (of the chips it adds over a call) of a size the strategy plays is graded as
+ *   that size; any other amount is graded as the nearest listed size, or by the EV between its two neighbours.
  */
 export function gradeDecision(advice, chosen) {
   try {
@@ -1858,10 +1876,15 @@ function gradeInner(advice, chosen) {
     const cands = acts.filter((a) => AGGR.has(a.type));
     if (allIn) match = cands.find((a) => a.type === 'allin') || cands.find((a) => a.to === c.to) || null;
     if (!match && cands.length) {
-      match = cands.reduce((b, a) => (Math.abs((a.to || 0) - c.to) < Math.abs((b.to || 0) - c.to) ? a : b), cands[0]);
       // the same size: within 25% of the chips the advised raise adds over a call (at least one chip)
       const callTo = fin(info.currentBet) ? info.currentBet : (info.heroBet || 0) + (legal.toCall || 0);
-      sameSize = Math.abs((match.to || 0) - c.to) <= Math.max(1, 0.25 * Math.max(1, (match.to || 0) - callTo));
+      const near = (a) => Math.abs((a.to || 0) - c.to) <= Math.max(1, 0.25 * Math.max(1, (a.to || 0) - callTo));
+      const closer = (b, a) => (Math.abs((a.to || 0) - c.to) < Math.abs((b.to || 0) - c.to) ? a : b);
+      // A size the strategy plays wins over a nearer alternative that is only listed for comparison: a bet a few
+      // chips off the coach's own size is that bet, whatever other sizes the EV table happens to show next to it.
+      const played = allIn ? [] : cands.filter((a) => a.type !== 'allin' && (a.freq || 0) >= COACH.inMix && near(a));
+      match = played.length ? played.reduce(closer) : cands.reduce(closer, cands[0]);
+      sameSize = near(match);
       if (allIn && match.type !== 'allin' && match.to !== c.to) sameSize = false;
     }
     if (!match) sameSize = false;
@@ -1910,6 +1933,7 @@ function gradeInner(advice, chosen) {
   const ring = info.kind === 'chart' && info.rings ? (c.kind === 'fold' ? info.rings.fold : c.kind === 'aggressive' ? info.rings.aggressive : info.rings.passive) : 0;
   let grade;
   let why = '';
+  let within = false; // a larger estimated loss, graded 'fine' only because the EV bands overlap
   if (info.kind === 'pushfold') {
     const lb = evLoss / bb;
     grade = lb < 0.05 ? 'fine' : lb < 0.25 ? 'inaccuracy' : lb < 1 ? 'mistake' : 'blunder';
@@ -1919,7 +1943,10 @@ function gradeInner(advice, chosen) {
       why += ` ${cap(words)} is outside the jam/fold model, so its EV is only a rough estimate.`;
       if (grade === 'mistake' || grade === 'blunder') grade = 'inaccuracy';
     }
-    if (grade !== 'fine' && overlaps) grade = 'fine';
+    if (grade !== 'fine' && overlaps) {
+      grade = 'fine';
+      within = true;
+    }
   } else if (info.kind === 'chart' && ring > 0) {
     const hc = (advice.hand && advice.hand.handClass) || 'This hand';
     grade = ring <= 1 ? 'inaccuracy' : 'mistake';
@@ -1929,11 +1956,16 @@ function gradeInner(advice, chosen) {
   } else {
     grade = share < 0.03 ? 'fine' : share < 0.1 ? 'inaccuracy' : share < 0.3 ? 'mistake' : 'blunder';
     if (c.kind === 'fold' && equity != null && equity >= 0.85) grade = 'blunder';
-    else if (grade !== 'fine' && overlaps) grade = 'fine';
+    else if (grade !== 'fine' && overlaps) {
+      grade = 'fine';
+      within = true;
+    }
   }
   if (GRADES.indexOf(grade) < GRADES.indexOf('fine')) grade = 'fine';
-  const text = grade === 'fine'
-    ? `Fine: ${words} is not in the mix (${pct(freqInMix)}) but the difference is small${lossText}.${why}`
-    : `${cap(grade)}: ${words} is not part of the recommended mix${lossText}.${why}`;
+  const text = within
+    ? `Fine: ${words} is not in the mix (${pct(freqInMix)}). The estimate puts it about ${r2(evLoss / bb)}bb (${pct(share)} of the pot) behind ${vsBest}, which is within its uncertainty.${why}`
+    : grade === 'fine'
+      ? `Fine: ${words} is not in the mix (${pct(freqInMix)}) but the difference is small${lossText}.${why}`
+      : `${cap(grade)}: ${words} is not part of the recommended mix${lossText}.${why}`;
   return result(grade, text, freqInMix, evLoss, match);
 }
