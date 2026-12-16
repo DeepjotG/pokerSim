@@ -398,7 +398,7 @@ function preflopDecide(view, P, rng, env, st) {
   const tight = P._tight || 1;
   const base = clamp(P.vpip * cal.v * tight, 0.003, 1); // cutoff-equivalent entry width
   const rbase = clamp(Math.min(P.pfr, P.vpip) * cal.p * tight, 0, 1); // cutoff-equivalent raise width
-  const premium = EQ1[ci] >= 0.645; // QQ+, AKs, AKo (top ~2.6%)
+  const premium = EQ1[ci] >= 0.645; // 77+, ATs+, AQo+ (88 combos, top ~6.6% by equity against one random hand)
   const ctx = { cls, ci, pctH, effBB, loose, base, rbase, premium };
 
   // ---- push/fold depth

@@ -573,7 +573,7 @@ const adaptive = {
   advisorOpts(view, bot, ctx) {
     const hero = heroSeatOf(bot, ctx);
     const inHand = hero >= 0 && view.players[hero] && view.players[hero].inHand && !view.players[hero].folded;
-    return inHand ? { mode: 'exploit', lambda: clamp(bot.P.adapt || 0.8, 0, 1), focus: hero } : { mode: 'balanced' };
+    return inHand ? { mode: 'exploit', lambda: clamp(bot.P.adapt ?? 0.8, 0, 1), focus: hero } : { mode: 'balanced' }; // Adaptation 0% is 0
   },
   filter(advice, view, bot, ctx) {
     const hero = heroSeatOf(bot, ctx);
@@ -582,7 +582,7 @@ const adaptive = {
     if (!hp || !hp.inHand || hp.folded) return advice;
     const reads = learnerReads(bot.mem.sp.adaptive.model);
     if (!Object.keys(reads).length) return advice;
-    const k = clamp(bot.P.adapt || 0.8, 0, 1);
+    const k = clamp(bot.P.adapt ?? 0.8, 0, 1);
     const L = view.legal;
     const opp = liveOpponents(view);
     const headsUp = opp.length === 1;

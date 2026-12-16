@@ -537,6 +537,13 @@ async function main() {
         return !!b && !b.hidden;
       });
       check(!offered, 'Ann’s menu still offers "I’m back" after the end');
+      // nothing to pause any more: the host's top-bar button and menu item answered "The game is over."
+      const pause = await host.evaluate(() => {
+        const item = document.querySelector('#app-menu [data-id="mp-pause"]');
+        const b = document.querySelector('#btn-pause');
+        return { button: b ? b.disabled : null, item: item ? item.hidden : null };
+      });
+      check(pause.button === true && pause.item !== false, `the host can still pause a game that is over: ${JSON.stringify(pause)}`);
       await shot(host, 'host-results');
       await shot(ann, 'ann-results');
       return `${annRows} players in the standings; ended ${during ? 'while a hand’s end was being shown' : 'between two hands or during a hand'}`;

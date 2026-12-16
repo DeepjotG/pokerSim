@@ -459,6 +459,8 @@ function refreshTopbar(state = null) {
   const pl = btn.pause.querySelector('.tb-label');
   if (pl) pl.textContent = paused ? 'Resume' : features.mp ? 'Pause after hand' : 'Pause';
   btn.pause.title = paused ? 'Resume (P)' : features.mp ? 'Pause the table after this hand (P)' : 'Pause (P)';
+  // a shared table that is over has nothing to pause (the host's button said 'Pause after hand' and answered "The game is over.")
+  btn.pause.disabled = !!(features.mp && controller.info && controller.info.over);
   const speedLabel = speedName(settings.speed);
   const sl = btn.speed.querySelector('.tb-label');
   if (sl) sl.textContent = speedLabel;
@@ -547,7 +549,7 @@ btn.menu.addEventListener('click', guard((e) => {
 function togglePause() {
   if (features.mp) {
     // only the host pauses a shared table, and the pause starts after the current hand
-    if (features.host) controller.setPaused(!controller.serverPaused, { explicit: true });
+    if (features.host && !(controller.info && controller.info.over)) controller.setPaused(!controller.serverPaused, { explicit: true });
     return;
   }
   if (!controller.session || replay.isOpen()) return;
@@ -687,7 +689,10 @@ function buildMenu() {
           b.hidden = !me || !controller.info.started || !!controller.info.over || (controller.info.mode !== 'cash' && !out);
           b.querySelector('.mi-label').textContent = out ? 'I’m back' : 'Sit out';
         }
-        if (id === 'mp-pause') b.querySelector('.mi-label').textContent = controller.serverPaused ? 'Resume' : 'Pause after this hand';
+        if (id === 'mp-pause') {
+          b.hidden = !!(controller.info && controller.info.over); // nothing to pause once the game is over
+          b.querySelector('.mi-label').textContent = controller.serverPaused ? 'Resume' : 'Pause after this hand';
+        }
         if (id === 'end') b.hidden = !(controller.info && controller.info.started && !controller.info.over);
       }
       if (id === 'restart' || id === 'rematch') b.disabled = !has;
@@ -1733,6 +1738,11 @@ async function leaveTable() {
   if (!seated || info.over) return goToLobby();
   if (features.host && !info.started) return endGameFlow();
   const sng = info.mode === 'tournament' && info.started;
+  // knocked out of a Sit & Go: the place is final, nothing is folded for anyone and there is no seat to come back to
+  if (sng && !features.host && (controller.session?.places || []).some((p) => p.seat === controller.you.seat)) {
+    if (await dialogs.confirm({ title: 'Leave the Sit & Go?', text: 'You are out of this Sit & Go; your place stays as it is.', ok: 'Leave', cancel: 'Stay' })) goToLobby();
+    return;
+  }
   // the way back to a seat that stays yours: where this browser saved it (when it could not, there is none)
   const back = { device: 'on this device', tab: 'in this tab' }[mp.seat.kept];
   const noBack = ' This browser could not save your seat: leaving gives it up.';

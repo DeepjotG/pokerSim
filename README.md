@@ -106,7 +106,7 @@ Each source is labelled in the overlay:
 | **River solver** | CFR+ on an abstracted river tree (33% / 75% / all-in, one raise) over *estimated* ranges, used only when it converges to < 1% of the pot. |
 | **Charts** | Preflop charts with rule-based depth, ante and size adjustments. An approximation, not a solve. |
 | **Jam/fold approx.** | Multiway short-stack jam/fold with independent callers (no overcalls). |
-| **Approx.** | Postflop policy anchored to MDF and range/nut advantage. EVs are one-step estimates (equity × realization + fold equity). |
+| **Approx.** | Postflop policy anchored to MDF and range/nut advantage. EVs are one-step estimates (equity × realization + fold equity): a bet is priced against an opponent who calls with every hand that has the odds against the range you bet, so a bluff from an over-bluffed range shows as the loser it is. |
 | **Exploit** | Balanced play shifted toward a best response to opponents' tracked stats, shrunk toward population averages for small samples. |
 
 Nothing in the app is called "GTO". "Solved" appears only for the heads-up jam/fold spot and for the river subgame, which is solved on estimated ranges and labelled that way. Tournament advice is chip EV, with an ICM warning when payouts matter.
