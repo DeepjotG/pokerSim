@@ -325,19 +325,28 @@ export function buildGame(rawSetup, { customBots = loadCustomBots() } = {}) {
   // a name typed for a seat stays with that seat (with types hidden the bots are shuffled, the names are not)
   const own = (i) => (s.mode === 'drill' ? '' : s.seats[i].name);
   const botSeats = resolved.map((ref, i) => {
+    let seat = null;
+    let def = null;
     if (typeof ref === 'string' && ref.startsWith(CUSTOM_PREFIX)) {
       const cb = customBots.find((c) => CUSTOM_PREFIX + c.id === ref);
-      if (cb) return customSeatCfg(cb, unique(own(i) || (hidden ? neutral[i % neutral.length] : cb.name)));
-      ref = fallback;
+      if (cb) {
+        seat = customSeatCfg(cb, unique(own(i) || (hidden ? neutral[i % neutral.length] : cb.name)));
+        def = getBot(cb.base); // a custom bot buys in like its template (the builder has no buy-in slider)
+      } else ref = fallback;
     }
-    const def = getBot(ref) || getBot(fallback);
-    const seat = { name: unique(own(i) || (hidden ? neutral[i % neutral.length] : def.short || def.name)), botId: def.id };
-    // bots that buy in short (e.g. a short-stack specialist) sit with their own stack in cash games
-    const buyIn = Number(def.buyInBB ?? (def.params && def.params.buyInBB));
-    // ... and stay short: past 2.5x the buy-in they cash out and sit back down short (with auto-rebuy)
-    if (cashLike && Number.isFinite(buyIn) && buyIn > 0 && buyIn < depth) {
-      seat.stack = Math.round(buyIn * stakes.bb);
-      seat.maxStack = Math.round(2.5 * buyIn * stakes.bb);
+    if (!seat) {
+      def = getBot(ref) || getBot(fallback);
+      seat = { name: unique(own(i) || (hidden ? neutral[i % neutral.length] : def.short || def.name)), botId: def.id };
+    }
+    // bots that buy in short (e.g. a short-stack specialist) sit with their own stack in cash games, at most the
+    // table's depth ...
+    const buyIn = def ? Number(def.buyInBB ?? (def.params && def.params.buyInBB)) : NaN;
+    // ... and stay short: past 2.5x what they sat down with they cash out and sit back down short (with auto-rebuy).
+    // That holds at any depth: at a table no deeper than the buy-in they sit with the table's stack and keep the cap.
+    if (cashLike && Number.isFinite(buyIn) && buyIn > 0) {
+      const sit = Math.min(buyIn, depth);
+      seat.stack = Math.round(sit * stakes.bb);
+      seat.maxStack = Math.round(2.5 * sit * stakes.bb);
     }
     return seat;
   });
@@ -424,7 +433,11 @@ export function hostRequest(game, { name = 'Host', friends = 1, timer = DEFAULT_
     if (open.has(i)) return { open: true };
     const out = { name: seat.name, botId: seat.botId };
     if (seat.bot) out.bot = { base: seat.bot.base, params: { ...seat.bot.params }, name: seat.bot.name };
-    if (Number.isFinite(seat.stack)) out.stack = seat.stack;
+    if (Number.isFinite(seat.stack)) {
+      out.stack = seat.stack;
+      // a short buy-in bot's cash-out cap goes with its stack: the room cashes it out between hands
+      if (Number.isFinite(seat.maxStack)) out.maxStack = seat.maxStack;
+    }
     return out;
   });
   const tournament = s.mode === 'tournament';

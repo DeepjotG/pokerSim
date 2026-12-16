@@ -215,8 +215,8 @@ export class Room {
     this.onDestroy = onDestroy;
 
     // Mystery: the bots are shuffled over the bot seats (names stay with the seats), so not even the host's browser
-    // knows which bot sits where.
-    const bots = cfg.seats.filter((s) => !s.human && !s.open).map((s) => ({ botId: s.botId, bot: s.bot, stack: s.stack }));
+    // knows which bot sits where. A short buy-in bot's stack and cash-out cap are its own: they move with it.
+    const bots = cfg.seats.filter((s) => !s.human && !s.open).map((s) => ({ botId: s.botId, bot: s.bot, stack: s.stack, maxStack: s.maxStack }));
     if (this.options.hideBotTypes) this.rng.shuffle(bots);
     let k = 0;
     this.seats = cfg.seats.map((s) => {
@@ -225,14 +225,18 @@ export class Room {
       const b = bots[k++];
       const botCfg = { name: s.name, botId: b.botId };
       if (b.bot) botCfg.bot = b.bot;
-      if (b.stack) botCfg.stack = b.stack;
+      if (b.stack) {
+        botCfg.stack = b.stack;
+        if (b.maxStack > b.stack) botCfg.maxStack = b.maxStack;
+      }
       let def = null;
       try {
         def = resolveDef(botCfg);
       } catch {
         def = null;
       }
-      return seatRecord('bot', s.name, { botCfg, def });
+      // cashedOut: chips a short buy-in bot took off the table between hands (they count in its result)
+      return seatRecord('bot', s.name, { botCfg, def, cashedOut: 0 });
     });
 
     this.clients = new Map(); // conn.id -> { conn, seat, role: 'pending' | 'seated' | 'spectator', hello }
@@ -1069,6 +1073,16 @@ export class Room {
         this.ledger.buyIns += amount;
         this._toast(`${st.name} rebuys for ${amount}`);
         changed = true;
+      } else if (this.options.autoRebuy && st.kind === 'bot' && p.maxStack > 0 && p.buyIn > 0 && p.stack > p.maxStack) {
+        // a short buy-in bot that has grown deep cashes out and sits back down with its buy-in, as in single-player
+        // (the engine does that only with its own auto-rebuy, which the room keeps off)
+        const out = p.stack - p.buyIn;
+        p.stack = p.buyIn;
+        p.cashedOut += out;
+        st.cashedOut = (st.cashedOut || 0) + out;
+        this.ledger.cashOuts += out;
+        this._toast(`${st.name} cashes out ${out} and sits back down with ${p.buyIn}`);
+        changed = true;
       }
     });
     if (this._seatWaitingPlayers()) changed = true;
@@ -1398,11 +1412,13 @@ export class Room {
       const out = alive.map((seat, k) => ({ seat, place: k + 1, name: g.players[seat].name, chips: chips(seat), prize: pay[k] || 0 }));
       return out.concat(finished).sort((a, b) => a.place - b.place);
     }
-    // cash: everyone seated, by result (chips now - bought in)
+    // cash: everyone seated, by result (chips they leave with - bought in). A short buy-in bot leaves with its chips
+    // at the table and those it cashed out along the way.
+    const leaves = (st, i) => chips(i) + (st.cashedOut || 0);
     return this.seats
       .map((st, i) => ({ st, i }))
       .filter(({ st }) => isPerson(st) || st.kind === 'bot')
-      .map(({ st, i }) => ({ seat: i, name: st.name, chips: chips(i), boughtIn: st.buyIns, net: chips(i) - st.buyIns }))
+      .map(({ st, i }) => ({ seat: i, name: st.name, chips: leaves(st, i), boughtIn: st.buyIns, net: leaves(st, i) - st.buyIns }))
       .sort((a, b) => b.net - a.net || a.seat - b.seat)
       .map((x, k) => ({ ...x, place: k + 1 }));
   }

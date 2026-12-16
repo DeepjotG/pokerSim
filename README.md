@@ -73,7 +73,7 @@ A seed replays identical cards.
 
 Every bot card shows its style, a summary, **how to beat it**, and its target VPIP / PFR / AF / WTSD.
 
-- **Short-stack styles** buy in short. In a cash game with rebuys, once one holds more than 2.5 buy-ins it cashes out and sits back down short, as a real short-stacker would.
+- **Short-stack styles** (and custom bots made from them) buy in short, never deeper than the table. In a cash game with rebuys, hosted tables included, once one holds more than 2.5 buy-ins it cashes out and sits back down short, as a real short-stacker would.
 - **Custom bots:** an untouched copy plays exactly like its template. On a near-optimal template, moving any style slider sets Skill to 0 so your sliders take effect; set Skill in between to blend the two.
 
 ## Coach & Stats overlay

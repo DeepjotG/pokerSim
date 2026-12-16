@@ -268,8 +268,9 @@ const fail = (text) => ({ ok: false, error: 'bad_cfg', text });
 /**
  * Sanitise a room-creation request { name, cfg, options } from an untrusted client.
  *   cfg     the lobby's Session cfg: mode 'cash' | 'tournament', seats (2-9) with exactly one host seat
- *           {human:true}, at least one friend seat {open:true}, and bot seats {name, botId, stack?} or
- *           {name, botId, bot:{base, params, name}}; blinds / ante / stacks / schedule / handsPerLevel / autoRebuy.
+ *           {human:true}, at least one friend seat {open:true}, and bot seats {name, botId, stack?, maxStack?} or
+ *           {name, botId, bot:{base, params, name}, stack?, maxStack?} (cash only: stack = the bot's own buy-in,
+ *           maxStack = its cash-out cap); blinds / ante / stacks / schedule / handsPerLevel / autoRebuy.
  *   options { timer: 0|15|30|60, guestCoach, hideBotTypes, botSpeed: 'normal'|'fast' }
  * Returns { ok: true, hostName, hostSeat, cfg, options } or { ok: false, error: 'bad_cfg', text }.
  * Nothing the client sends is trusted: unknown fields are dropped, numbers are clamped, the seed is ignored (the
@@ -319,6 +320,10 @@ export function sanitizeRoomRequest(body) {
     if (mode === 'cash' && s.stack !== undefined && s.stack !== null) {
       const st = toInt(s.stack);
       if (Number.isFinite(st) && st > 0) seat.stack = Math.min(CHIP_MAX, st);
+      // a short buy-in bot's cash-out cap (with auto-rebuy the room cashes it out above this, back to its stack):
+      // a finite number of chips (rounded, at most CHIP_MAX), only with a stack and above it
+      const cap = toInt(s.maxStack);
+      if (seat.stack && Number.isFinite(cap) && Math.min(CHIP_MAX, cap) > seat.stack) seat.maxStack = Math.min(CHIP_MAX, cap);
     }
     seats.push(seat);
   }
