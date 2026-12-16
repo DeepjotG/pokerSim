@@ -290,6 +290,37 @@ export function leaderboardResult(wr) {
   return { net: `${net} bb`, tone: net[0] === '+' ? 'pos' : net[0] === '−' ? 'neg' : 'zero', rate: w.hands > 1 ? `${fmtSigned(w.bb100, 0)} bb/100` : '' };
 }
 
+/**
+ * Paced repaints: run(key, ms, fn) runs fn at most once every `ms` per key, and once more after a burst of calls (a
+ * trailing timer), so the last update of a burst is never left unpainted until the next one comes. stop() cancels the
+ * pending trailing runs. The clock and the timers are parameters for the tests.
+ */
+export function makePacer(now = () => performance.now(), setTimer = (f, ms) => setTimeout(f, ms), clearTimer = (t) => clearTimeout(t)) {
+  const last = {};
+  const timer = {};
+  return {
+    run(key, ms, fn) {
+      const wait = ms - (now() - (last[key] ?? -Infinity));
+      if (wait <= 0) {
+        last[key] = now();
+        fn();
+      } else if (!timer[key]) {
+        timer[key] = setTimer(() => {
+          timer[key] = null;
+          last[key] = now();
+          fn();
+        }, wait);
+      }
+    },
+    stop() {
+      for (const k of Object.keys(timer)) {
+        if (timer[k]) clearTimer(timer[k]);
+        timer[k] = null;
+      }
+    },
+  };
+}
+
 /** Approximate profit of `hero` from each opponent: each pot's result split by who paid / who collected (pure). */
 export function profitByOpponent(history, hero) {
   const out = new Map();
@@ -390,7 +421,6 @@ export function mountOverlay({ root, controller, getSettings, setSettings, actio
     howOpen: false,
     dirty: new Set(TAB_IDS),
     scroll: {},
-    lastSpotRender: 0,
     liveEq: null,
     rangeEq: new WeakMap(),
     charts: [],
@@ -841,7 +871,6 @@ export function mountOverlay({ root, controller, getSettings, setSettings, actio
     if (id === 'session') disconnectCharts();
     guard(() => renderers[id](panel));
     body.scrollTop = top;
-    if (id === 'spot') st.lastSpotRender = performance.now();
   }
 
   function disconnectCharts() {
@@ -934,6 +963,10 @@ export function mountOverlay({ root, controller, getSettings, setSettings, actio
       return;
     }
     const state = viewState();
+    if (!state) {
+      peek.append(el('span.ov-peek-tx', {}, 'Waiting for the table…'));
+      return;
+    }
     const units = unitsOf();
     if (heroTurnNow()) {
       const adv = currentAdvice();
@@ -971,6 +1004,7 @@ export function mountOverlay({ root, controller, getSettings, setSettings, actio
     const s = S();
     if (!s) return;
     const state = viewState();
+    if (!state) return; // a shared table between a reconnect and its state: nothing to show yet
     const units = unitsOf();
     const hero = state.heroSeat >= 0 ? state.seats[state.heroSeat] : null;
     mini.append(el('span.ov-mini-board', {}, miniCards(state.board, { slots: 5, size: 'xs' })));
@@ -1152,7 +1186,7 @@ export function mountOverlay({ root, controller, getSettings, setSettings, actio
     const lab = el('div.ov-tile-l', {}, el('span', {}, label));
     if (how) lab.append(el('span.ov-tile-i', { title: how, 'aria-hidden': 'true' }, icon('info', { size: 11 })));
     t.append(lab, el('div.ov-tile-v', {}, conceal ? 'Hidden' : value));
-    if (sub) t.append(el('div.ov-tile-s', {}, conceal ? 'Show hint (G) to see it' : sub));
+    if (sub) t.append(el('div.ov-tile-s', {}, conceal ? (hintsLocked() ? 'Shown when the hand is over' : 'Show hint (G) to see it') : sub));
     if (extra && !conceal) t.append(extra);
     if (how) {
       t.append(el('div.ov-tile-how', {}, how));
@@ -1365,6 +1399,11 @@ export function mountOverlay({ root, controller, getSettings, setSettings, actio
       return;
     }
     const state = viewState();
+    if (!state) {
+      // a shared table right after a reconnect: the session mirror has a hand, the table's state has not come yet
+      panel.append(emptyState('Waiting for the table', 'The coach appears as soon as the table is back.'));
+      return;
+    }
     if (C.spectating) {
       renderSpectatorSpot(panel, state);
       return;
@@ -1462,19 +1501,27 @@ export function mountOverlay({ root, controller, getSettings, setSettings, actio
       return;
     }
     const state = viewState();
+    if (!state) {
+      panel.append(emptyState('Waiting for the table', 'Estimated ranges appear as soon as the table is back.'));
+      return;
+    }
     const handOver = handOverNow();
     let adv = heroTurnNow() ? currentAdvice() : null;
     let when = 'now';
+    let veiled = false; // the estimates of an earlier decision of a hand still in play, which coach timing holds back
     if (!adv) {
       const d = [...C.decisions].reverse().find((x) => x.handNumber === state.handNumber && x.advice && x.advice.ranges);
       if (d) {
         adv = d.advice;
         when = d.street;
+        // After the hand / Off: what the coach estimated at your last decision stays hidden until the hand is over,
+        // unless you asked for a hint there (then you saw it already)
+        veiled = !handOver && !(coachTiming() === 'live' || coachTiming() === 'afterAct') && !d.hint;
       }
     }
-    if (heroTurnNow() && !numbersVisibleNow()) {
-      const until = coachTiming() === 'afterHand' ? 'until the hand is over' : 'while you decide';
-      panel.append(section('Ranges', 'ov-coach.is-concealed', el('div.ov-veil', {}, el('p', {}, `Range estimates are hidden ${until} (coach timing).`), hintsLocked() ? null : btn('Show hint', () => hint(), { cls: 'is-primary', ic: 'bulb', kbd: 'G' }))));
+    if ((heroTurnNow() && !numbersVisibleNow()) || veiled) {
+      const until = coachTiming() === 'afterAct' && !veiled ? 'while you decide' : 'until the hand is over';
+      panel.append(section('Ranges', 'ov-coach.is-concealed', el('div.ov-veil', {}, el('p', {}, `Range estimates are hidden ${until} (coach timing).`), hintsLocked() || veiled ? null : btn('Show hint', () => hint(), { cls: 'is-primary', ic: 'bulb', kbd: 'G' }))));
       return;
     }
     const R = adv && adv.ranges ? adv.ranges : null;
@@ -2067,20 +2114,16 @@ export function mountOverlay({ root, controller, getSettings, setSettings, actio
     invalidate('spot', 'ranges', 'tournament');
     if (st.tab === 'review') review.liveUpdate();
   });
-  let lastUpdate = 0;
+  const pacer = makePacer();
+  const paced = pacer.run;
+  const stopPacing = pacer.stop;
   on('update', () => {
     if (!st.open) return;
     schedule(); // peek + mini-bar
-    const now = performance.now();
-    if (st.tab === 'spot' && !heroTurnNow() && now - st.lastSpotRender > 180) invalidate('spot');
-    if (st.tab === 'review' && now - lastUpdate > 150) {
-      lastUpdate = now;
-      review.liveUpdate();
-    }
-    if (st.tab === 'tournament' && now - lastUpdate > 400) {
-      lastUpdate = now;
-      invalidate('tournament');
-    }
+    // each run checks again: the tab or the turn may have changed by the time a trailing run comes
+    if (st.tab === 'spot' && !heroTurnNow()) paced('spot', 180, () => st.open && st.tab === 'spot' && !heroTurnNow() && invalidate('spot'));
+    if (st.tab === 'review') paced('review', 150, () => st.open && st.tab === 'review' && review.liveUpdate());
+    if (st.tab === 'tournament') paced('tournament', 400, () => st.open && st.tab === 'tournament' && invalidate('tournament'));
   });
   on('heroTurn', () => {
     if (st.open && settings().followTurn !== false && st.tab !== 'spot') setTab('spot', { open: false, persist: false });
@@ -2164,6 +2207,7 @@ export function mountOverlay({ root, controller, getSettings, setSettings, actio
       return st.sheet ? st.snap : null;
     },
     destroy() {
+      stopPacing();
       offs.forEach((f) => f());
       subscribeAdvice(false);
       document.removeEventListener('sizechange', onSize);

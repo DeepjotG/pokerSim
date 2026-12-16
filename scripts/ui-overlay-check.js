@@ -252,7 +252,31 @@ async function desktop(theme) {
   await page.evaluate(HERO_STEP);
   await page.waitForTimeout(150);
   expect((await page.isVisible('#overlay .ov-gradecard')) || (await page.evaluate(() => window.harness.controller.session.isHumanTurn())), W, 'after acting the Spot tab shows the grade');
-  await page.evaluate(() => window.harness.setSettings({ coachTiming: 'live' }));
+  // Exam (After the hand, no hints): nothing the coach worked out shows before the hand is over, and no tile offers a
+  // hint that the preset does not allow
+  await page.evaluate(() => window.harness.setSettings({ coachTiming: 'afterHand', assistPreset: 'exam' }));
+  await page.evaluate(() => window.harness.overlay.setTab('spot'));
+  await page.evaluate(HERO_STEP); // a decision drawn before the change would still show the old settings
+  expect(await playUntil(page, heroTurn, { act: false, maxMs: 15000 }), W, 'next hero decision (Exam)');
+  await page.evaluate(() => window.harness.overlay.refresh());
+  await page.waitForTimeout(250);
+  const examTiles = await page.evaluate(() => [...document.querySelectorAll('#overlay .ov-tile.is-concealed .ov-tile-s')].map((e) => e.textContent));
+  expect(examTiles.length > 0 && examTiles.every((t) => !/hint/i.test(t)), W, `Exam: concealed tiles offer no hint (${examTiles.join(' | ')})`);
+  const midHand = await page.evaluate(() => {
+    const c = window.harness.controller;
+    const L = c.tableState().legal;
+    c.act(L.canCheck ? { type: 'check' } : { type: 'call' });
+    c.setPaused(true); // hold the table while the hand is still in play
+    return !c.session.isHandOver();
+  });
+  if (midHand) {
+    await page.evaluate(() => window.harness.overlay.setTab('ranges'));
+    await page.waitForTimeout(250);
+    const rg = await page.evaluate(() => ({ grids: document.querySelectorAll('#ov-panel-ranges .hm').length, veil: !!document.querySelector('#ov-panel-ranges .ov-veil'), hintBtn: !!document.querySelector('#ov-panel-ranges .ov-veil .ov-btn') }));
+    expect(rg.grids === 0 && rg.veil && !rg.hintBtn, W, `Exam: the ranges of the decision just made stay hidden while the hand is in play (${JSON.stringify(rg)})`);
+  } else ok(W, 'Exam: the hand ended with the hero\'s action (nothing to hold back)');
+  await page.evaluate(() => window.harness.controller.setPaused(false));
+  await page.evaluate(() => window.harness.setSettings({ coachTiming: 'live', assistPreset: '' }));
   // tournament (follow-turn off, or the next hero decision would switch back to Spot before the screenshot)
   await page.evaluate(() => window.harness.setSettings({ followTurn: false }));
   await page.evaluate(() => window.harness.newGame('tournament', { seats: 6, seed: 99 }));
