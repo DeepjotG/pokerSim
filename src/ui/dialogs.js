@@ -11,7 +11,7 @@
 //   without the coach get no coach settings, no shortcuts for them and plain results (no practice numbers).
 
 import { el } from './dom.js';
-import { fmtNum, fmtSignedAmt, gradeInfo, TIER_LABELS } from './format.js';
+import { fmtNum, fmtSigned, fmtSignedAmt, gradeInfo, TIER_LABELS } from './format.js';
 import { lossOf, lossIsExact } from './hud.js';
 import { cheatSheet } from './keys.js';
 import { PRESET_OPTIONS, DEFAULT_PRESETS, PRESET_CONTEXTS, presetLabel } from './controls.js';
@@ -488,10 +488,7 @@ export function mountDialogs(root, { getSettings, setSettings, controller = null
         const wr = s.tracker.winrate(hero);
         if (tourney) tiles.push(tile('Chip result', fmtSignedAmt(s.game.players[hero].stack - (s.initialStacks ? s.initialStacks[hero] : 0), { bb: s.game.bigBlind, units: 'chips' })));
         else if (shared && meRow && Number.isFinite(meRow.net)) tiles.push(tile('Result', fmtSignedAmt(meRow.net, { bb: s.game.bigBlind, units: S().units }), meRow.net > 0 ? 'pos' : meRow.net < 0 ? 'neg' : null));
-        else {
-          tiles.push(tile('Result', `${wr.netBB >= 0 ? '+' : '−'}${fmtNum(Math.abs(wr.netBB), 1)} bb`, wr.netBB >= 0 ? 'pos' : 'neg'));
-          if (wr.hands > 0) tiles.push(tile('bb / 100', fmtNum(wr.bb100, 1)));
-        }
+        else for (const t of winrateTiles(wr)) tiles.push(tile(t.label, t.value, t.tone));
       } catch {
         /* ignore */
       }
@@ -627,6 +624,17 @@ export function whoWasWho(s) {
     if (!def || p.id === s.hero) continue;
     out.push({ seat: p.id, name: p.name || `Seat ${p.id + 1}`, bot: def.name || def.short || def.id, tier: TIER_LABELS[def.tier] || '', style: def.style || '' });
   }
+  return out;
+}
+
+/**
+ * The 'Result' and 'bb / 100' tiles of a practice cash session (pure). wr = tracker.winrate(hero). Both numbers are
+ * signed by the same helper: a real minus or a plus, and no sign on a zero.
+ */
+export function winrateTiles(wr) {
+  const net = fmtSigned(wr.netBB, 1);
+  const out = [{ label: 'Result', value: `${net} bb`, tone: net[0] === '+' ? 'pos' : net[0] === '−' ? 'neg' : null }];
+  if (wr.hands > 0) out.push({ label: 'bb / 100', value: fmtSigned(wr.bb100, 1), tone: null });
   return out;
 }
 

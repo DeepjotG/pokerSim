@@ -6,7 +6,7 @@
 // copy' open the custom bot builder (botbuilder.js).
 //
 // Interface used by app.js:
-//   mountLobby(root, { onStart, getSettings, canResume?, onResume?, onOpenSettings? })
+//   mountLobby(root, { onStart, getSettings, canResume?, onResume?, onOpenSettings?, notify?(text, kind) })
 //     -> { show(prefill?), hide(), isOpen() }
 //   onStart({ session: <Session cfg>, settings: <settings patch>, label, setup })
 //   quickGame() -> the same game object for the last setup (store 'lastSetup'; first run: 6-max cash, 100 bb, Mixed
@@ -395,10 +395,22 @@ export function buildGame(rawSetup, { customBots = loadCustomBots() } = {}) {
   return { session, settings, label: setupLabel(s), setup: JSON.parse(JSON.stringify(s)) };
 }
 
-let lastSetupMemo = null; // fallback when storage is unavailable
+// The setup of this visit while it could not be saved (storage full or blocked): it wins over an older stored one.
+let lastSetupMemo = null;
 
 function lastSetup() {
-  return load('lastSetup', null) || lastSetupMemo;
+  return lastSetupMemo || load('lastSetup', null);
+}
+
+/**
+ * Remember the setup just used (Quick play repeats it): saved, or kept for this visit when it cannot be saved.
+ * Returns whether it was saved.
+ */
+export function rememberLastSetup(setup) {
+  const copy = JSON.parse(JSON.stringify(setup));
+  const ok = save('lastSetup', copy);
+  lastSetupMemo = ok ? null : copy;
+  return ok;
 }
 
 /** Game for Quick play: the last setup, or 6-max cash 100 bb, Mixed table, Clean assists on first run. */
@@ -570,7 +582,7 @@ let instances = 0;
 const PREVIEW_ASPECT = 2; // keep in step with .lb-felt's aspect-ratio in css/lobby.css
 
 export function mountLobby(root, opts = {}) {
-  const { onStart = () => {}, onHost = null, getSettings = () => ({}), canResume = null, onResume = null, onOpenSettings = null } = opts;
+  const { onStart = () => {}, onHost = null, getSettings = () => ({}), canResume = null, onResume = null, onOpenSettings = null, notify = null } = opts;
   ensureStylesheet();
   const N = ++instances;
   const id = (s) => `lb${N}-${s}`;
@@ -1279,12 +1291,22 @@ export function mountLobby(root, opts = {}) {
     if (b) b.focus({ preventScroll: true });
   }
 
+  /**
+   * What the player built here could not be saved (storage full or blocked): it is kept for this visit, and that is
+   * said once per visit, where the player sees it (the app's toast). The screen-reader line alone was replaced at once
+   * by the next announcement ('saved to My bots').
+   */
+  function storageNote() {
+    if (storageWarned) return;
+    storageWarned = true;
+    const text = 'Browser storage is unavailable: your bots and table setup are kept for this visit only.';
+    if (typeof notify === 'function') notify(text, 'warn');
+    else announce(text);
+  }
+
   function persistCustom() {
     const ok = saveCustomBots(customBots);
-    if (!ok && !storageWarned) {
-      storageWarned = true;
-      announce('Browser storage is unavailable: your bots are kept for this visit only.');
-    }
+    if (!ok) storageNote();
     return ok;
   }
 
@@ -1335,14 +1357,12 @@ export function mountLobby(root, opts = {}) {
   }
 
   function rememberSetup() {
-    const copy = JSON.parse(JSON.stringify(state));
-    lastSetupMemo = copy;
-    save('lastSetup', copy);
+    return rememberLastSetup(state);
   }
 
   function start(game, quick = false) {
     if (!game || !game.session) return;
-    if (!quick) rememberSetup();
+    const saved = quick || rememberSetup();
     if (picker) picker.close();
     if (builder) builder.close();
     try {
@@ -1351,6 +1371,7 @@ export function mountLobby(root, opts = {}) {
       console.error('[lobby] onStart failed:', err);
       announce('Could not start the game.');
     }
+    if (!saved) storageNote(); // after onStart: a new game clears the toasts
   }
 
   function sitDown() {
@@ -1617,8 +1638,7 @@ export function mountLobby(root, opts = {}) {
   const api = {
     show(prefill) {
       try {
-        const stored = loadCustomBots();
-        if (stored.length || !customBots.length) customBots = stored; // keep in-memory bots when storage is unavailable
+        customBots = loadCustomBots(); // the saved list (another tab may have changed it), or this visit's unsaved one
         if (prefill && typeof prefill === 'object') {
           const src = prefill.setup && typeof prefill.setup === 'object' ? prefill.setup : prefill.mode ? prefill : null;
           if (src) state = normalizeSetup(src, customBots);

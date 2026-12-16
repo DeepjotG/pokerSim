@@ -258,8 +258,14 @@ function cleanBot(b) {
   return { id: b.id.slice(0, 40), name, base, params, created: Number(b.created) || 0, updated: Number(b.updated) || 0 };
 }
 
-/** Saved custom bots (validated; storage failures give an empty list). */
+// The list of this visit while it could not be saved (storage full or blocked). Without it, every reader of the
+// saved list (the lobby when it opens again, Quick play, Rematch) would bring back the older stored copy, or nothing,
+// and drop what the player built, changed or deleted since.
+let unsaved = null;
+
+/** The player's custom bots: the saved list (validated), or this visit's list while it could not be saved. */
 export function loadCustomBots() {
+  if (unsaved) return unsaved.map((b) => ({ ...b, params: { ...b.params } }));
   const raw = load('customBots', []);
   if (!Array.isArray(raw)) return [];
   const out = [];
@@ -274,8 +280,12 @@ export function loadCustomBots() {
   return out.slice(0, MAX_CUSTOM);
 }
 
+/** Save the list. Returns false when it could not be saved: it then stays the list for this visit (loadCustomBots). */
 export function saveCustomBots(list) {
-  return save('customBots', (list || []).map(cleanBot).filter(Boolean).slice(0, MAX_CUSTOM));
+  const clean = (list || []).map(cleanBot).filter(Boolean).slice(0, MAX_CUSTOM);
+  const ok = save('customBots', clean);
+  unsaved = ok ? null : clean;
+  return ok;
 }
 
 /** Session seat config for a saved custom bot. */
@@ -474,10 +484,10 @@ export function openBotBuilder({ host, template = null, editing = null, seatLabe
   const fallbackId = getBot('abc') ? 'abc' : BOTS[0] ? BOTS[0].id : null;
   let base = editing ? editing.base : template && getBot(template) ? template : fallbackId;
   const baseDef = () => getBot(base);
+  const params = editableParams(); // before `values`: editing a saved bot reads it (pickParams)
   let values = editing ? { ...effectiveParams(getBot(editing.base)), ...pickParams(editing.params) } : effectiveParams(baseDef());
   let name = editing ? editing.name : baseDef() ? `${(baseDef().short || baseDef().name).slice(0, 14)} copy` : 'My bot';
   let dirty = false;
-  const params = editableParams();
 
   function pickParams(src) {
     const out = {};

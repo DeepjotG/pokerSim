@@ -19,6 +19,17 @@ export function fmtNum(x, d = 1) {
   return formatter(d).format(Object.is(r, -0) ? 0 : r);
 }
 
+/**
+ * Signed number: '+12.3', '−2,000', '0' (a real minus sign, U+2212). The sign is taken from the rounded value, so a
+ * number that rounds to zero is '0', never '−0' or '+0'. A result and the rate next to it use this one helper.
+ */
+export function fmtSigned(x, d = 1) {
+  if (x == null || !Number.isFinite(x)) return '–';
+  const r = Math.round(x * 10 ** d) / 10 ** d;
+  const body = fmtNum(Math.abs(r), d);
+  return r > 0 ? `+${body}` : r < 0 ? `−${body}` : body;
+}
+
 /** Chips as big blinds: fmtBB(12, 2) -> '6 bb'. */
 export function fmtBB(chips, bb, d = 1) {
   return `${fmtNum(chips / bb, d)} bb`;

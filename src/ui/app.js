@@ -29,15 +29,18 @@ import { BOTS, warmUp } from './bridge.js';
 import { randomSeed } from '../core/rng.js';
 import * as fx from './fx.js';
 import * as sound from './sound.js';
-import { remove as removeStored, load as loadStored } from './store.js';
+import { load as loadStored } from './store.js';
+import { takeHandover, handOver, hostArrival } from './seattoken.js';
 
 // ------------------------------------------------------------------ multiplayer switch
 
 /** `/?room=CODE` opens a shared table (multiplayer); `/` is single-player practice. Decided once, at load. */
 const ROOM_PARAM = new URLSearchParams(location.search).get('room');
+/** A seat token handed to this page when nothing could be saved (seattoken.js): taken out of window.name at once. */
+const HANDED_TOKEN = takeHandover(ROOM_PARAM);
 /** mp: a shared table; host: this client hosts it; coach: the Coach & Stats overlay, hints and grading exist here. */
 let features = { mp: false, host: true, coach: true };
-let mp = null; // { controller, room, conn, you, info } at a shared table
+let mp = null; // { controller, room, conn, seat, you, info } at a shared table
 let mpBooted = false; // the room UI is mounted (a close before that is kept for later)
 let mpEarlyClose = null;
 
@@ -207,7 +210,7 @@ if (ROOM_PARAM !== null) {
   lobbyRoot.hidden = false;
   try {
     const { connectRoom } = await import('./remote.js');
-    mp = await connectRoom(ROOM_PARAM, { root: lobbyRoot, isHidden: () => document.hidden, onClose: (code, text) => (mpBooted ? onRoomClosed(code, text) : (mpEarlyClose = { code, text })) });
+    mp = await connectRoom(ROOM_PARAM, { root: lobbyRoot, isHidden: () => document.hidden, token: HANDED_TOKEN, onClose: (code, text) => (mpBooted ? onRoomClosed(code, text) : (mpEarlyClose = { code, text })) });
   } catch (err) {
     console.error('[app] multiplayer unavailable:', err);
     clear(lobbyRoot).append(el('section.mp-join.mp-fatal', {}, el('h1', {}, 'Multiplayer is not available here.'), el('p', {}, 'Start the game with npm start (or npm run host for friends on your network).'), el('p', {}, el('a.btn.primary', { href: '/' }, 'Back to the lobby'))));
@@ -241,6 +244,7 @@ let gradeToastFor = -1;
 let heldGrades = []; // decisions graded under coach timing 'After the hand' / 'Off': their feedback waits for handEnd
 let pausedForLobby = false;
 let mysteryGame = false; // this game started with the bot types hidden (the results sheet then says who was who)
+let endReveal = false; // ... and they show now only because the game ended (taking that end back hides them again)
 let resultsTimer = null;
 let drill = null;
 let drillMod = null; // drill.js once loaded (false when unavailable); preloaded at boot
@@ -767,6 +771,7 @@ function startGame(game) {
   clearTimeout(resultsTimer);
   clearTempSettings();
   toasts.clear();
+  endReveal = false;
   currentGame = game;
   pausedForLobby = false;
   lastGraded = -1;
@@ -958,7 +963,9 @@ function watchToEnd() {
   if (!s || s.mode !== 'tournament') return;
   const alive = s.game.players.filter((p) => p.stack > 0).length;
   if (alive < 2) return;
-  setTempSettings({ speed: 'instant' }); // for this tournament only: the player's own speed is back with the next game
+  // For this tournament only (the player's own choices are back with the next game): Instant speed, and every hand
+  // deals by itself, also for a player who has auto-deal off: there is nothing left to decide between hands.
+  setTempSettings({ speed: 'instant', autoDeal: true });
   try {
     controller.continueWithoutHero();
   } catch (err) {
@@ -1273,7 +1280,7 @@ let lastGameOverEnded = false;
 controller.on('gameOver', guard((d) => {
   lastGameOverEnded = !!(d && d.ended);
   cancelAutoDeal();
-  revealBots(); // Mystery: the session is over, so are the secrets
+  if (revealBots()) endReveal = true; // Mystery: the session is over, so are the secrets
   controls.render(controller.tableState());
   refreshTopbar();
   clearTimeout(resultsTimer);
@@ -1288,9 +1295,18 @@ controller.on('gameOver', guard((d) => {
 controller.on('restore', guard(({ state }) => {
   cancelAutoDeal();
   clearTimeout(resultsTimer); // the game is live again: no results sheet for the state that was taken back
+  toasts.clear(); // ... and no message about what was taken back (an elimination, the grade of that decision)
+  let st = state;
+  if (endReveal) {
+    // Mystery: the types showed only because the game had ended. It is live again, so they are hidden again.
+    endReveal = false;
+    setSettings({ hideBotTypes: true });
+    if (overlay && typeof overlay.refresh === 'function') guard(() => overlay.refresh(), 'overlay')();
+    st = controller.tableState(); // the event's state was built while the types still showed
+  }
   heldGrades = heldGrades.filter((d) => d.index < controller.decisions.length); // taken-back decisions are gone
-  if (!replay.isOpen()) table.reset(state);
-  controls.render(state);
+  if (!replay.isOpen()) table.reset(st);
+  controls.render(st);
   refreshTopbar();
   toast('Taken back: decide again.', 'info');
 }, 'restore'));
@@ -1548,11 +1564,13 @@ async function mountModules() {
         const patch = { ...game.settings };
         delete patch.hideBotTypes;
         setSettings(patch);
-        save(`mp.${room}`, token);
-        location.assign(`/?room=${room}`);
+        // the host's seat token goes with them: saved for the table page, or handed over in this tab when nothing can
+        // be saved (the table page would otherwise greet its own host with the join form)
+        location.assign(hostArrival(room, token));
       },
       getSettings,
       setSettings,
+      notify: (text, kind) => toast(text, kind),
       canResume: () => !!(controller.session && !controller.session.over),
       onResume: () => showTable(),
       onOpenSettings: () => dialogs.openSettings(),
@@ -1584,6 +1602,7 @@ function fallbackLobby() {
 
 let waiting = null;
 let roomClosed = null; // { code, text } once the server closed this table for this client
+let closedSaid = false; // the player was told that the table is gone
 let inviteCache = null;
 
 const isLoopback = (h) => h === 'localhost' || h === '::1' || h === '[::1]' || /^127\./.test(h);
@@ -1691,6 +1710,22 @@ function goToLobby() {
   location.assign('/');
 }
 
+/**
+ * A browser that cannot save the seat for later visits (storage full or blocked) says once what still keeps it
+ * (seattoken.js). Nothing is said while the seat is saved as usual, or while watching.
+ */
+const SEAT_NOTES = {
+  tab: 'Browser storage is unavailable: your seat is kept in this tab only.',
+  none: 'Browser storage is unavailable: your seat is lost if you reload or leave this page.',
+};
+let seatNoteSaid = false;
+function seatNote() {
+  const note = SEAT_NOTES[mp.seat.kept];
+  if (!note || seatNoteSaid) return;
+  seatNoteSaid = true;
+  toast(note, 'warn');
+}
+
 /** Leave the table (confirm first when it costs something), then back to the lobby. */
 async function leaveTable() {
   if (roomClosed || !controller.info) return goToLobby();
@@ -1699,17 +1734,20 @@ async function leaveTable() {
   if (!seated || info.over) return goToLobby();
   if (features.host && !info.started) return endGameFlow();
   const sng = info.mode === 'tournament' && info.started;
+  // the way back to a seat that stays yours: where this browser saved it (when it could not, there is none)
+  const back = { device: 'on this device', tab: 'in this tab' }[mp.seat.kept];
+  const noBack = ' This browser could not save your seat: leaving gives it up.';
   const text = features.host
-    ? `The game goes on without you${sng ? ': your hands are folded' : ' (you sit out)'} until you open this table again on this device. To stop it for everyone, use End the game.`
+    ? `The game goes on without you${sng ? ': your hands are folded' : ' (you sit out)'}${back ? ` until you open this table again ${back}` : ''}. To stop it for everyone, use End the game.${back ? '' : noBack}`
     : !info.started
       ? 'Your seat opens for someone else.'
       : sng
-        ? 'You stay in, but your hands are folded until you come back. Open the same link on this device to return.'
+        ? `You stay in, but your hands are folded${back ? ` until you come back. Open the same link ${back} to return.` : `.${noBack}`}`
         : 'Your chips leave with you when this hand ends. You can sit down again later with a new buy-in.';
   const ok = await dialogs.confirm({ title: features.host ? 'Leave your table?' : sng ? 'Leave the Sit & Go?' : 'Leave the table?', text, ok: 'Leave', cancel: 'Stay' });
   if (!ok) return;
   if (info.started || !features.host) controller.leave();
-  if (!features.host && !sng) removeStored(`mp.${mp.room}`); // the seat is given up: the link opens a new one
+  if (!features.host && !sng) mp.seat.clear(); // the seat is given up: the link opens a new one
   setTimeout(goToLobby, 150); // let the message go out first
 }
 
@@ -1759,6 +1797,17 @@ async function kickFlow(seat, name) {
   if (ok) controller.kick(seat);
 }
 
+/** Tell the player that the table is gone, with the way back to the lobby. Said once, whatever comes after. */
+function sayClosed(title, text = 'You can start or join another table from the lobby.') {
+  if (closedSaid) return;
+  closedSaid = true;
+  try {
+    dialogs.confirm({ title, text, ok: 'Back to the lobby', cancel: 'Stay here' }).then((go) => go && goToLobby());
+  } catch {
+    location.assign('/');
+  }
+}
+
 /** The server closed the table for this client (kicked, closed, opened elsewhere...): say so, keep the last view. */
 function onRoomClosed(code, text) {
   roomClosed = { code, text };
@@ -1769,14 +1818,9 @@ function onRoomClosed(code, text) {
     /* not mounted yet */
   }
   const over = controller && controller.phase === 'gameOver';
-  if (over && code === 4000) return; // the results are on screen; the table simply closed after the game
-  try {
-    dialogs
-      .confirm({ title: text || 'The table has closed.', text: over ? '' : 'You can start or join another table from the lobby.', ok: 'Back to the lobby', cancel: 'Stay here' })
-      .then((go) => go && goToLobby());
-  } catch {
-    location.assign('/');
-  }
+  // the results are on screen; the table simply closed after the game (a table closed before its first hand has none)
+  if (over && code === 4000 && controller.session) return;
+  sayClosed(text || 'The table has closed.', over ? '' : undefined);
 }
 
 function mountRoomUi() {
@@ -1798,15 +1842,21 @@ function mountRoomUi() {
     table.presence(info.seats);
     if (info.started && controller.tableState()) controls.render(controller.tableState());
     refreshTopbar();
+    // The host closed the table before its first hand: no game, no results sheet, and the waiting room is gone.
+    // Everyone else is told at once (the host is on the way to the lobby); the server closes the room a minute later.
+    if (info.over && !info.started && !features.host) sayClosed('The host closed the table.');
   }, 'room');
   controller.on('room', onRoom);
   controller.on('welcome', guard(({ you, seatChanged }) => {
     // the coach comes with the seat (host, or guests when allowed): a change of role reloads into the right page
     if (!!you.coach !== features.coach || !!you.isHost !== features.host) {
+      // a seat this browser could save nowhere is handed to the reloaded page, as the lobby hands the host's over
+      if (mp.seat.kept === 'none') handOver(mp.room, you.token);
       location.reload();
       return;
     }
     if (seatChanged) toast(you.seat >= 0 ? `You sit at seat ${you.seat + 1}${you.name ? ` as ${you.name}` : ''}.` : 'You are watching the table.', 'info');
+    seatNote(); // a seat taken while watching
     if (controller.info) onRoom({ info: controller.info });
   }, 'welcome'));
   let lostAt = 0;
@@ -1822,6 +1872,7 @@ function mountRoomUi() {
     refreshTopbar();
   }, 'net'));
   if (controller.info) onRoom({ info: controller.info });
+  seatNote();
 }
 
 // ------------------------------------------------------------------ boot
@@ -1861,7 +1912,7 @@ window.pokerApp = {
   dialogs,
   quickGame: () => (lobbyMod && typeof lobbyMod.quickGame === 'function' ? lobbyMod.quickGame() : fallbackLobby().quick()),
   get mp() {
-    return features.mp ? { room: mp.room, features: { ...features }, you: { ...controller.you }, info: controller.info, net: controller.net } : null;
+    return features.mp ? { room: mp.room, features: { ...features }, you: { ...controller.you }, info: controller.info, net: controller.net, seatKept: mp.seat.kept } : null;
   },
   buildGame: (setup) => (lobbyMod && typeof lobbyMod.buildGame === 'function' ? lobbyMod.buildGame(setup) : null),
 };

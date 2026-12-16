@@ -25,7 +25,7 @@
 //   EV(bet) tile), 'hud-open-player' and 'hud-open-spot' (HUD badge / glance line clicks).
 
 import { el, clear } from './dom.js';
-import { fmtNum, fmtAmt, fmtSignedAmt, fmtPct, actionText, TIER_LABELS, SOURCE_TEXT } from './format.js';
+import { fmtNum, fmtSigned, fmtAmt, fmtSignedAmt, fmtPct, actionText, TIER_LABELS, SOURCE_TEXT } from './format.js';
 import { avatarEl } from './avatar.js';
 import { lineChart } from './charts.js';
 import * as store from './store.js';
@@ -278,6 +278,16 @@ export function handPlace(handNumber, history, liveNumber = null) {
   if (hist.some((r) => r && r.number === handNumber)) return 'kept';
   if (liveNumber !== null && handNumber === liveNumber) return 'live';
   return hist.length > 0 && hist[0] && handNumber < hist[0].number ? 'dropped' : 'missing';
+}
+
+/**
+ * One row of the Watch bots leaderboard (pure): the result and the rate, signed the same way, and the colour of the
+ * result as shown (a result that rounds to zero is neither). wr = tracker.winrate(i). The rate shows from hand 2 on.
+ */
+export function leaderboardResult(wr) {
+  const w = wr || {};
+  const net = fmtSigned(w.netBB || 0, 1);
+  return { net: `${net} bb`, tone: net[0] === '+' ? 'pos' : net[0] === '−' ? 'neg' : 'zero', rate: w.hands > 1 ? `${fmtSigned(w.bb100, 0)} bb/100` : '' };
 }
 
 /** Approximate profit of `hero` from each opponent: each pot's result split by who paid / who collected (pure). */
@@ -1824,7 +1834,7 @@ export function mountOverlay({ root, controller, getSettings, setSettings, actio
     const wr = guard(() => s.tracker.winrate(hero)) || {};
     const hands = wr.hands || 0;
     const sgn = (x) => (x > 0.005 ? 'pos' : x < -0.005 ? 'neg' : 'zero');
-    const sb = (x, d = 1) => (num(x) === null ? '–' : `${x > 0.005 ? '+' : x < -0.005 ? '−' : ''}${fmtNum(Math.abs(x), d)}`);
+    const sb = fmtSigned; // one signed format for results and rates, here and in the leaderboard and the results sheet
     if (s.over) panel.append(el('p.ov-note.is-strong', {}, s.mode === 'tournament' ? 'The tournament is over.' : 'The session is over.'));
     const ci = Array.isArray(wr.ci100) && num(wr.ci100[0]) !== null && num(wr.ci100[1]) !== null ? (wr.ci100[1] - wr.ci100[0]) / 2 : null;
     panel.append(
@@ -1947,8 +1957,8 @@ export function mountOverlay({ root, controller, getSettings, setSettings, actio
     const reveal = revealTypes();
     for (const r of rows) {
       const def = s.bots[r.i] && s.bots[r.i].def;
-      const v = r.wr.netBB || 0;
-      list.append(el('li', {}, avatarEl(seatAvatar(r.name, def, reveal, 24)), el('span.ov-lb-name', {}, r.name, def && reveal ? el('span.ov-muted', {}, ` ${def.short || def.style || ''}`) : null), el(`b.${v > 0 ? 'pos' : v < 0 ? 'neg' : 'zero'}`, {}, `${v > 0 ? '+' : v < 0 ? '−' : ''}${fmtNum(Math.abs(v), 1)} bb`), el('span.ov-muted', {}, r.wr.hands > 1 ? `${fmtNum(r.wr.bb100, 0)} bb/100` : '')));
+      const lb = leaderboardResult(r.wr);
+      list.append(el('li', {}, avatarEl(seatAvatar(r.name, def, reveal, 24)), el('span.ov-lb-name', {}, r.name, def && reveal ? el('span.ov-muted', {}, ` ${def.short || def.style || ''}`) : null), el(`b.${lb.tone}`, {}, lb.net), el('span.ov-muted', {}, lb.rate)));
     }
     panel.append(section(`Leaderboard · ${s.handsPlayed} hands`, 'ov-lbsec', list, el('p.ov-muted', {}, 'Short samples are mostly luck: a few hundred hands say little about who plays best.')));
   }

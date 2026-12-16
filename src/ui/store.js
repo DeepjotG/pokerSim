@@ -41,17 +41,20 @@ export const DEFAULT_SETTINGS = {
   revealFoldedInReview: true, // after a hand, Review shows folded hole cards too (off in Exam / Mystery)
 };
 
-/** localStorage, or null when the browser has none or blocks it. No write test: a full storage can still be read. */
-function storage() {
+/**
+ * localStorage, or null when the browser has none or blocks it. No write test: a full storage can still be read.
+ * `session`: sessionStorage instead (this tab only). It can still be written when localStorage is full.
+ */
+function storage(session = false) {
   try {
-    return globalThis.localStorage || null;
+    return (session ? globalThis.sessionStorage : globalThis.localStorage) || null;
   } catch {
     return null;
   }
 }
 
-export function load(key, fallback = null) {
-  const s = storage();
+export function load(key, fallback = null, { session = false } = {}) {
+  const s = storage(session);
   if (!s) return fallback;
   try {
     const raw = s.getItem(PREFIX + key);
@@ -61,8 +64,9 @@ export function load(key, fallback = null) {
   }
 }
 
-export function save(key, value) {
-  const s = storage();
+/** Returns false when the value could not be saved (storage full, blocked or missing): the caller decides what then. */
+export function save(key, value, { session = false } = {}) {
+  const s = storage(session);
   if (!s) return false;
   try {
     s.setItem(PREFIX + key, JSON.stringify(value));
@@ -72,8 +76,8 @@ export function save(key, value) {
   }
 }
 
-export function remove(key) {
-  const s = storage();
+export function remove(key, { session = false } = {}) {
+  const s = storage(session);
   if (!s) return;
   try {
     s.removeItem(PREFIX + key);

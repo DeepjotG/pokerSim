@@ -437,6 +437,21 @@ async function modeMatrix(page, tag) {
     await openPicker(page, 'seat-2');
     const n = Number(await page.textContent('.bp-tab[data-tab="mine"] .bp-tab-n'));
     assert(n === 1, `My bots after reload: ${n}`);
+    // Edit opens the builder on the saved bot (its name and its sliders), and the change is saved
+    await page.click('.bp-tab[data-tab="mine"]');
+    await page.click('.bp-card [data-action="edit"]');
+    await page.waitForSelector('.bb-dialog');
+    assert((await page.textContent('.bb-title')) === 'Edit “Test Rock”', `builder title: ${await page.textContent('.bb-title')}`);
+    assert((await page.inputValue('.bb-input')) === 'Test Rock', 'the builder shows the saved name');
+    assert(Math.abs(Number(await page.inputValue('.bb-row[data-key="vpip"] input')) - 0.12) < 1e-9, 'the builder shows the saved slider value');
+    await page.fill('.bb-input', 'Test Rock 2');
+    await page.click('.bb-dialog [data-action="save"]');
+    await page.waitForSelector('.bb-dialog', { state: 'detached' });
+    const edited = await page.$$eval('.bp-card .bp-name', (c) => c.map((x) => x.textContent));
+    assert(edited.join() === 'Test Rock 2', `My bots after the edit: ${edited}`);
+    const kept = await page.evaluate(() => JSON.parse(localStorage.getItem('pokersim.v2.customBots')).map((b) => `${b.name} ${b.params.vpip}`));
+    assert(kept.join() === 'Test Rock 2 0.12', `stored after the edit: ${kept}`);
+    noErrors(page, 'edit a saved bot');
     // delete (two steps)
     await page.click('.bp-tab[data-tab="mine"]');
     await page.click('.bp-card [data-action="delete"]');

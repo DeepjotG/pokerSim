@@ -1,7 +1,8 @@
 // Multiplayer client: connects to a room on the server and drives the same UI as the single-player Controller.
 //
 // The server is authoritative and sends each client only what that seat may see (src/net/room.js). This module
-//   - opens the WebSocket, says hello (with the seat token saved for this room, so a reload keeps the seat),
+//   - opens the WebSocket, says hello (with this page's seat token, seattoken.js: a lost connection keeps the seat
+//     even when the browser cannot save anything, a reload keeps it wherever the browser can save it),
 //     shows the "choose a name" form when the room asks for one, and resolves once the client has a place;
 //   - RemoteController: the Controller's interface (events, tableState(), act(), ...) backed by server messages.
 //     Messages are queued and played at the pace of the table animations (an `update` waits for its timeline),
@@ -19,12 +20,12 @@ import { classifyHand } from '../strategy/handinfo.js';
 import { advise, gradeDecision, getBot } from './bridge.js';
 import { el, clear } from './dom.js';
 import * as store from './store.js';
+import { seatKeeper } from './seattoken.js';
 import { trimAdvice, trimCursor, ownActionNumber } from './decisionlog.js';
 
 const GRADE_ORDER = ['best', 'in-mix', 'fine', 'inaccuracy', 'mistake', 'blunder'];
 const gradeAtLeast = (g, min) => min !== 'off' && GRADE_ORDER.indexOf(g) >= GRADE_ORDER.indexOf(min);
 const clock = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
-const tokenKey = (room) => `mp.${room}`;
 const NAME_KEY = 'mpName';
 
 /** Close codes after which the client must not reconnect by itself. */
@@ -840,11 +841,14 @@ function lastActionsOf(state) {
 // ------------------------------------------------------------------ connection + join form
 
 /**
- * Connect to room `code`. Resolves with { controller, you, info, socket } once this client has a seat or watches.
+ * Connect to room `code`. Resolves with { controller, room, conn, seat, you, info } once this client has a seat or
+ * watches (`seat`: the page's seat token keeper, seattoken.js).
  * Renders the "choose a name" form and any fatal error into `root` (the lobby screen, visible at load).
  * Never resolves when the room cannot be joined (the error stays on screen with a link back to the lobby).
+ * `token`: a seat token handed to this page when nothing could be saved (seattoken.js takeHandover: the host arriving
+ * from the lobby, or the page reloading itself for a new role).
  */
-export function connectRoom(rawCode, { root, isHidden = () => false, WebSocketImpl = globalThis.WebSocket, url = null, onClose = null } = {}) {
+export function connectRoom(rawCode, { root, isHidden = () => false, WebSocketImpl = globalThis.WebSocket, url = null, onClose = null, token = null } = {}) {
   const room = normalizeRoomCode(rawCode);
   return new Promise((resolve) => {
     if (!room) {
@@ -852,6 +856,12 @@ export function connectRoom(rawCode, { root, isHidden = () => false, WebSocketIm
       return;
     }
     const conn = new Connection({ room, WebSocketImpl, url: url || socketUrl() });
+    // The page's own token, in memory first: every hello (the first one, and each reconnect) uses it, so a storage
+    // that cannot be written costs nobody their seat.
+    const seat = seatKeeper(room);
+    // A token handed to this page counts only for a browser that kept none for this table, and only until the server
+    // has answered: accepted, it comes back in `welcome` and is kept like any other; refused, it is forgotten.
+    let handed = token;
     let controller = null;
     let resolved = false;
     const finish = (you, info) => {
@@ -860,21 +870,22 @@ export function connectRoom(rawCode, { root, isHidden = () => false, WebSocketIm
       controller = new RemoteController({ room, you, info, send: (msg) => conn.send(msg), isHidden });
       conn.controller = controller;
       for (const m of conn.backlog.splice(0)) controller.receive(m);
-      resolve({ controller, room, conn, get you() {
+      resolve({ controller, room, conn, seat, get you() {
         return controller.you;
       }, get info() {
         return controller.info;
       } });
     };
     conn.onMessage = (m) => {
+      if (m && (m.t === 'welcome' || m.t === 'needName')) handed = null;
       if (m && m.t === 'welcome' && m.you && resolved) {
-        // a seat taken while watching, or given up (left a cash table): the saved token follows
-        if (m.you.token) store.save(tokenKey(room), m.you.token);
-        else store.remove(tokenKey(room));
+        // a seat taken while watching, or given up (left a cash table): the token follows
+        if (m.you.token) seat.set(m.you.token);
+        else seat.clear();
       }
       if (controller) return controller.receive(m);
       if (m.t === 'welcome') {
-        if (m.you && m.you.token) store.save(tokenKey(room), m.you.token);
+        if (m.you && m.you.token) seat.set(m.you.token);
         clearForm(root);
         finish(m.you, m.info);
         return;
@@ -900,7 +911,7 @@ export function connectRoom(rawCode, { root, isHidden = () => false, WebSocketIm
       conn.backlog.push(m);
     };
     conn.onFinalClose = (code, reason) => {
-      if (code === CLOSE.KICKED || code === CLOSE.ROOM_CLOSED || code === CLOSE.NO_ROOM) store.remove(tokenKey(room));
+      if (code === CLOSE.KICKED || code === CLOSE.ROOM_CLOSED || code === CLOSE.NO_ROOM) seat.clear();
       const text = CLOSE_TEXT[code] || reason || 'The connection was closed.';
       if (!resolved) showFatal(root, text, code === CLOSE.VERSION ? 'Reload the page to get the current version.' : '');
       if (controller) {
@@ -917,12 +928,12 @@ export function connectRoom(rawCode, { root, isHidden = () => false, WebSocketIm
         showFatal(root, 'Cannot reach the table server.', 'Check that the host’s computer is on and that you are on the same network, then reload.');
       }
     };
-    conn.helloToken = () => store.load(tokenKey(room), null);
+    conn.helloToken = () => seat.get() || handed;
     conn.open();
   });
 }
 
-/** The WebSocket with hello, reconnection (with the saved token) and a send queue-free send(). */
+/** The WebSocket with hello, reconnection (with the page's seat token) and a send queue-free send(). */
 class Connection {
   constructor({ room, WebSocketImpl, url }) {
     this.room = room;

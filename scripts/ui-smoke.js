@@ -495,6 +495,8 @@ try {
     await page.waitForTimeout(2500);
     check(!(await modalTitle()), `a results sheet opened over the hand that was taken back: '${await modalTitle()}'`);
     check((await app.state(page)).phase === 'hero', 'the taken-back decision is no longer waiting');
+    const stale = await page.evaluate(() => [...document.querySelectorAll('#toasts .toast')].map((t) => t.textContent));
+    check(!stale.some((t) => /finished/i.test(t)), `a toast about the end that was taken back is still up: ${JSON.stringify(stale)}`);
     // 2. New game right after the bust: the lobby opens, and no results sheet pops up over it
     await jamAndBust();
     await page.click('#dock .over-row button:has-text("New game")');
@@ -516,7 +518,110 @@ try {
     const after = await page.evaluate(() => ({ now: window.pokerApp.getSettings().speed, saved: JSON.parse(localStorage.getItem('pokersim.v2.settings') || '{}').speed, label: document.querySelector('#btn-speed')?.getAttribute('aria-label') || '' }));
     check(after.now === 'fast' && after.saved === 'fast', `the rematch should run at the saved speed (fast): now ${after.now}, saved ${after.saved}`);
     check(/Fast/.test(after.label), `the speed button says '${after.label}'`);
-    return `no late sheet (take-back, New game); watching ran at ${during.now}, rematch at ${after.now}`;
+    return `no late sheet or stale toast (take-back, New game); watching ran at ${during.now}, rematch at ${after.now}`;
+  });
+
+  await step(page, 'Watch to the end with auto-deal switched off: the tournament still runs to its end by itself', async () => {
+    // seed 'bust1' again: the hero's jam on hand 1 is called and loses, five bots play on. Nothing is pressed after
+    // 'Watch to the end': with auto-deal off the table used to wait for Space after every hand from hand 2 on.
+    const autoDeal = () => page.evaluate(() => ({ now: window.pokerApp.getSettings().autoDeal, saved: JSON.parse(localStorage.getItem('pokersim.v2.settings') || '{}').autoDeal }));
+    try {
+      await app.start(page, { mode: 'sng', size: 6, structure: 'hyper', preset: 'mixed', seed: 'bust1', assist: 'clean', practiceSng: true }, { speed: 'fast', autoDeal: false });
+      check(await app.waitHero(page), 'no hero turn');
+      await page.evaluate(() => window.pokerApp.controller.act({ type: 'allin' }));
+      await page.waitForSelector('#modal-root button:has-text("Watch to the end")', { timeout: 20000 });
+      await page.click('#modal-root button:has-text("Watch to the end")');
+      const watching = await autoDeal();
+      check(watching.now === true && watching.saved === false, `watching should deal by itself without saving that: ${JSON.stringify(watching)}`);
+      const moved = await page.waitForFunction(() => window.pokerApp.controller.session.handsPlayed >= 5 || window.pokerApp.controller.session.places.length === 6, null, { timeout: 15000 }).then(() => true, () => false);
+      check(moved, `Watch to the end stopped after hand ${(await app.state(page)).hands} (phase ${(await app.state(page)).phase})`);
+      await page.waitForFunction(() => window.pokerApp.controller.session.places.length === 6 && !!document.querySelector('#modal-root .modal'), null, { timeout: 120000 });
+      const hands = (await app.state(page)).hands;
+      // the player's choice is untouched: off again in the next game
+      await page.click('#modal-root button:has-text("Rematch")');
+      await page.waitForFunction(() => window.pokerApp.controller.session && window.pokerApp.controller.session.handsPlayed === 0 && !document.querySelector('#modal-root .modal'), null, { timeout: 5000 });
+      const next = await autoDeal();
+      check(next.now === false && next.saved === false, `the rematch should have auto-deal off again: ${JSON.stringify(next)}`);
+      return `${hands} hands without a key press; auto-deal off again in the rematch`;
+    } finally {
+      await page.evaluate(() => window.pokerApp.setSettings({ autoDeal: true })); // the next steps expect it on
+    }
+  });
+
+  await step(page, 'Mystery: taking back the decision that ended the game hides the bot types again (Sit & Go, cash)', async () => {
+    // seed 'm3a': the hero's jam on hand 1 is called and loses, at a Mystery practice Sit & Go and at a Mystery cash
+    // table without rebuys. The end shows who the bots were (results sheet, seats, HUD, overlay); taking that decision
+    // back makes the game live again, so the types must be hidden again everywhere, and the end's toasts must go.
+    const SETUPS = [
+      { mode: 'sng', size: 6, structure: 'hyper', preset: 'mystery', seed: 'm3a', assist: 'clean', practiceSng: true },
+      { mode: 'cash', size: 6, depth: 20, stacks: 'off', preset: 'mystery', seed: 'm3a', assist: 'clean' },
+    ];
+    const look = () =>
+      page.evaluate(() => {
+        const a = window.pokerApp;
+        const s = a.controller.session;
+        const types = s.game.players.filter((p) => p.id !== s.hero && s.bots[p.id] && s.bots[p.id].def).map((p) => s.bots[p.id].def.name);
+        const named = (text) => types.filter((t) => text.includes(t));
+        const seats = [...document.querySelectorAll('#table .seat:not(.hero)')];
+        return {
+          hidden: a.getSettings().hideBotTypes,
+          over: s.over,
+          avatars: seats.map((n) => n.querySelector('.avatar').textContent.trim()).join(''),
+          titles: named(seats.map((n) => n.title).join('\n')),
+          hud: named([...document.querySelectorAll('#table .s-hud')].map((n) => n.textContent).join('\n')),
+          hudCount: document.querySelectorAll('#table .s-hud').length,
+          toasts: [...document.querySelectorAll('#toasts .toast .toast-text')].map((t) => t.textContent),
+        };
+      });
+    const notes = [];
+    try {
+      for (const setup of SETUPS) {
+        await app.start(page, setup, { speed: 'fast', hud: true });
+        check(await app.waitHero(page), `${setup.mode}: no hero turn`);
+        const before = await look();
+        check(before.hidden === true && before.avatars === '?????' && !before.titles.length && !before.hud.length, `${setup.mode}: a Mystery table should start with every type hidden: ${JSON.stringify(before)}`);
+        await page.evaluate(() => window.pokerApp.controller.act({ type: 'allin' }));
+        await page.waitForSelector('#modal-root .modal', { timeout: 20000 });
+        const end = await look();
+        check(end.over && end.hidden === false, `${setup.mode}: the hero should bust on hand 1 and the end reveal the bots: ${JSON.stringify(end)}`);
+        check((await page.$$('#modal-root .who-was-who tbody tr')).length === 5, `${setup.mode}: the results sheet should say who was who`);
+        await page.keyboard.press('Escape');
+        await page.waitForSelector('#modal-root .modal', { state: 'detached', timeout: 3000 });
+        check((await look()).titles.length === 5, `${setup.mode}: the finished table should name every bot's type`);
+        await page.keyboard.press('z');
+        await page.waitForFunction(() => window.pokerApp.controller.phase === 'hero' && !window.pokerApp.controller.session.over, null, { timeout: 5000 });
+        await page.waitForTimeout(300);
+        const after = await look();
+        check(after.hidden === true, `${setup.mode}: hideBotTypes should be on again after the take-back`);
+        check(after.avatars === '?????' && !after.titles.length, `${setup.mode}: after the take-back the seats show the types: ${JSON.stringify(after)}`);
+        check(after.hudCount >= 5 && !after.hud.length, `${setup.mode}: after the take-back the HUD shows the types: ${JSON.stringify(after.hud)}`);
+        check(!after.toasts.some((t) => /finished|out of chips/i.test(t)), `${setup.mode}: a toast about the end that was taken back is still up: ${JSON.stringify(after.toasts)}`);
+        // the overlay's Players tab (refreshed with the setting)
+        await page.evaluate(() => window.pokerApp.overlay.setTab('players', { open: true }));
+        await page.waitForTimeout(350);
+        const ov = await page.evaluate(() => {
+          const s = window.pokerApp.controller.session;
+          const text = document.querySelector('#overlay').innerText;
+          return { hidden: /Type hidden \(Mystery\)/.test(text), named: s.game.players.filter((p) => p.id !== s.hero).map((p) => s.bots[p.id].def.name).filter((t) => text.includes(t)) };
+        });
+        check(ov.hidden && !ov.named.length, `${setup.mode}: after the take-back the overlay names the types: ${JSON.stringify(ov)}`);
+        await page.evaluate(() => window.pokerApp.overlay.open(false));
+        // the menu offers the reveal again, and the next hand stays a mystery
+        await page.click('#btn-menu');
+        check(await page.isVisible('#app-menu [data-id="reveal"]'), `${setup.mode}: the menu should offer 'Reveal the bots' again`);
+        await page.keyboard.press('Escape');
+        const hands = (await app.state(page)).hands;
+        await page.evaluate(() => window.pokerApp.controller.act({ type: 'fold' }));
+        await page.waitForFunction((h) => window.pokerApp.controller.session.handsPlayed > h, hands, { timeout: 20000 });
+        const later = await look();
+        if (!later.over) check(later.hidden === true && later.avatars === '?????' && !later.titles.length, `${setup.mode}: after the folded hand the types show: ${JSON.stringify(later)}`);
+        await cleanText(page, '#app', `mystery ${setup.mode} after a take-back`);
+        notes.push(`${setup.mode} hidden again`);
+      }
+    } finally {
+      await page.evaluate(() => window.pokerApp.setSettings({ hud: false })); // the next steps expect it off
+    }
+    return notes.join(', ');
   });
 
   await step(page, 'hands no longer kept: plain text in Costliest decisions, a note in the Review; the hand being played is a link', async () => {
@@ -673,7 +778,19 @@ try {
     await cleanText(page, '#app', 'watch bots');
     await layoutOk(page, 'watch bots');
     await shot(page, 'watch-desktop');
-    return 'ok';
+    // the leaderboard signs a result and its rate the same way: '+' or a real minus, never an ASCII hyphen (the tab
+    // fills in once the table has shown the hand in play, so the table is not paused here)
+    await page.evaluate(() => window.pokerApp.overlay.setTab('session', { open: true }));
+    await page.waitForSelector('#overlay .ov-lb li', { timeout: 20000 });
+    const lb = await page.evaluate(() => [...document.querySelectorAll('#overlay .ov-lb li')].map((li) => ({ net: li.querySelector('b').textContent, rate: li.lastElementChild.textContent })));
+    check(lb.length === 6, `leaderboard rows: ${lb.length}`);
+    for (const r of lb) {
+      check(/^(0|[+−][\d,.]+) bb$/.test(r.net), `leaderboard result '${r.net}'`);
+      check(/^(0|[+−][\d,]+) bb\/100$/.test(r.rate), `leaderboard rate '${r.rate}' (result '${r.net}')`);
+      if (/^[+−]/.test(r.rate) && /^[+−]/.test(r.net)) check(r.rate[0] === r.net[0], `result '${r.net}' and rate '${r.rate}' have different signs`);
+    }
+    await page.evaluate(() => window.pokerApp.overlay.open(false));
+    return `leaderboard: ${lb.map((r) => r.rate).join(', ')}`;
   });
   await page.context().close();
 
@@ -744,6 +861,135 @@ try {
       });
     }
     await phone.context().close();
+  }
+
+  // ============================================================ a storage that can be read but not written (FLOW-1)
+  // A full storage: the bot and the table of an earlier visit are stored, nothing can be written now. What the player
+  // builds in this visit must stay for the visit (the lobby, Quick play and Rematch all read the saved list), and the
+  // app says once, on screen, that it could not be saved.
+  console.log('desktop 1280x800, full storage');
+  {
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1, colorScheme: 'dark' });
+    await ctx.addInitScript(() => {
+      const write = Storage.prototype.setItem;
+      if (!localStorage.getItem('pokersim.v2.customBots')) {
+        write.call(localStorage, 'pokersim.v2.customBots', JSON.stringify([{ id: 'bold', name: 'Old Bot', base: 'tag', params: {}, created: 1, updated: 1 }]));
+        write.call(localStorage, 'pokersim.v2.lastSetup', JSON.stringify({ mode: 'cash', size: 6 }));
+      }
+      Storage.prototype.setItem = function () {
+        throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
+      };
+    });
+    const page = await ctx.newPage();
+    const errs = [];
+    page.on('pageerror', (e) => errs.push(`page error: ${e.message}`));
+    page.on('console', (m) => m.type() === 'error' && errs.push(`console: ${m.text()}`));
+    await step(page, 'full storage: bots built, edited and deleted in this visit stay (lobby, Quick play, Rematch); said once', async () => {
+      await page.goto(URL);
+      await page.waitForFunction(() => window.pokerApp && window.pokerApp.lobby && document.querySelector('#sit-down'), null, { timeout: 15000 });
+      const onScreen = (name) => page.waitForFunction((x) => document.querySelector('#app').dataset.screen === x, name, { timeout: 10000 });
+      const seatNames = () => page.$$eval('#lobby [data-target^="seat-"] .lb-seat-name', (n) => n.map((x) => x.textContent));
+      const players = () => page.evaluate(() => window.pokerApp.controller.session.game.players.map((p) => p.name));
+      const quick = () => page.getAttribute('#quick-play', 'aria-label');
+      const openPicker = async (target) => {
+        await page.click(`#lobby [data-target="${target}"]`);
+        await page.waitForSelector('.bp-drawer .bp-card, .bp-drawer .bp-empty');
+      };
+      const closePicker = async () => {
+        await page.keyboard.press('Escape');
+        await page.waitForSelector('.bp-backdrop', { state: 'detached' });
+      };
+      const myBots = async () => {
+        await openPicker('seat-0');
+        await page.click('.bp-tab[data-tab="mine"]');
+        const names = await page.$$eval('.bp-card .bp-name', (n) => n.map((x) => x.textContent));
+        await closePicker();
+        return names;
+      };
+      const toLobby = async () => {
+        await page.evaluate(() => window.pokerApp.showLobby());
+        await onScreen('lobby');
+      };
+      // every time the message about storage is put on screen
+      await page.evaluate(() => {
+        window.__storageNotes = [];
+        new MutationObserver((list) => {
+          for (const m of list) for (const n of m.addedNodes) if (/storage/i.test(n.textContent || '')) window.__storageNotes.push(n.querySelector('.toast-text').textContent);
+        }).observe(document.querySelector('#toasts'), { childList: true });
+      });
+      check(/6-max cash/.test(await quick()), `Quick play should start as the stored table: '${await quick()}'`);
+      check(JSON.stringify(await myBots()) === '["Old Bot"]', 'the stored bot should be listed');
+      // this visit: a 3-handed table, a new bot in seat 3, and a second bot that is only saved
+      await page.click('#lobby .lb-seg-size [data-value="3"]');
+      await openPicker('seat-1');
+      await page.click('.bp-drawer [data-action="create"]');
+      await page.waitForSelector('.bb-dialog');
+      await page.fill('.bb-dialog .bb-input', 'New Bot');
+      await page.click('.bb-dialog [data-action="save-seat"]');
+      await page.waitForSelector('.bp-backdrop', { state: 'detached' });
+      check((await seatNames())[1] === 'New Bot', `the new bot should sit in seat 3: ${JSON.stringify(await seatNames())}`);
+      // said at once, where the player sees it, and read out (the lobby's own screen-reader line was replaced at once)
+      await page.waitForSelector('#toasts .toast.warn', { state: 'visible', timeout: 3000 });
+      const note = await page.evaluate(() => {
+        const t = document.querySelector('#toasts .toast.warn');
+        const r = t.getBoundingClientRect();
+        const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return { inView: r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth, onTop: !!top && t.contains(top), live: !!t.closest('[aria-live]') };
+      });
+      check(note.inView && note.onTop && note.live, `the storage note should be on screen, on top and read out: ${JSON.stringify(note)}`);
+      // a second bot, only saved, then edited (Edit opens the builder on the saved bot)
+      await openPicker('seat-0');
+      await page.click('.bp-drawer [data-action="create"]');
+      await page.waitForSelector('.bb-dialog');
+      await page.fill('.bb-dialog .bb-input', 'Second Bot');
+      await page.click('.bb-dialog [data-action="save"]');
+      await page.waitForSelector('.bb-dialog', { state: 'detached' });
+      await page.locator('.bp-card', { hasText: 'Second Bot' }).locator('[data-action="edit"]').click();
+      await page.waitForSelector('.bb-dialog', { timeout: 3000 });
+      await page.fill('.bb-dialog .bb-input', 'Edited Bot');
+      await page.click('.bb-dialog [data-action="save"]');
+      await page.waitForSelector('.bb-dialog', { state: 'detached' });
+      await closePicker();
+      // play, come back: the bot, its seat and the table are still there
+      await page.click('#sit-down');
+      await onScreen('table');
+      check((await players()).length === 3 && (await players())[2] === 'New Bot', `game 1 players: ${JSON.stringify(await players())}`);
+      await toLobby();
+      check((await seatNames())[1] === 'New Bot', `back in the lobby the seat lost its bot: ${JSON.stringify(await seatNames())}`);
+      check(JSON.stringify(await myBots()) === '["Old Bot","New Bot","Edited Bot"]', `My bots after coming back: ${JSON.stringify(await myBots())}`);
+      check(/3-max cash/.test(await quick()), `Quick play should repeat the table just played: '${await quick()}'`);
+      await page.click('#quick-play');
+      await onScreen('table');
+      check((await players()).length === 3 && (await players())[2] === 'New Bot', `Quick play players: ${JSON.stringify(await players())}`);
+      // menu > Rematch builds the table again from the same list
+      await page.evaluate(() => (window.__session = window.pokerApp.controller.session));
+      await page.click('#btn-menu');
+      await page.click('#app-menu [data-id="rematch"]');
+      await page.waitForFunction(() => window.pokerApp.controller.session !== window.__session, null, { timeout: 5000 });
+      check((await players())[2] === 'New Bot', `Rematch players: ${JSON.stringify(await players())}`);
+      // a delete stays a delete (the stored copy still holds Old Bot)
+      await toLobby();
+      await openPicker('seat-0');
+      await page.click('.bp-tab[data-tab="mine"]');
+      const del = page.locator('.bp-card', { hasText: 'Old Bot' }).locator('[data-action="delete"]');
+      await del.click();
+      await del.click();
+      await page.waitForFunction(() => ![...document.querySelectorAll('.bp-card .bp-name')].some((n) => n.textContent === 'Old Bot'), null, { timeout: 3000 });
+      await closePicker();
+      await page.click('#sit-down');
+      await onScreen('table');
+      await toLobby();
+      check(JSON.stringify(await myBots()) === '["New Bot","Edited Bot"]', `the deleted bot came back: ${JSON.stringify(await myBots())}`);
+      // said once in the whole visit (two bots built, one edited, one deleted, three tables started)
+      const said = await page.evaluate(() => window.__storageNotes);
+      check(said.length === 1 && said[0] === 'Browser storage is unavailable: your bots and table setup are kept for this visit only.', `the app should say once, on screen, that nothing was saved: ${JSON.stringify(said)}`);
+      check(await page.evaluate(() => JSON.parse(localStorage.getItem('pokersim.v2.customBots')).map((b) => b.name).join() === 'Old Bot'), 'nothing should have been written');
+      await cleanText(page, '#app', 'full storage');
+      check(!errs.length, errs.slice(0, 3).join(' | '));
+      return 'New Bot kept through lobby, Quick play and Rematch; the edit and the delete kept; said once';
+    });
+    consoleErrors.push(...errs.map((e) => `[full storage] ${e}`));
+    await ctx.close();
   }
 
   // ============================================================ junk in storage (ROB-4)

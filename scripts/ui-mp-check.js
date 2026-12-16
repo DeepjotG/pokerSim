@@ -9,6 +9,9 @@
 //   - the host's coach works (advice on the host's own turn, overlay opens);
 //   - every WebSocket frame a guest receives: no other player's hole cards before a showdown or all-in, and no
 //     coach material (advice, grades, bot reads);
+//   - a friend at a table the host closes before its first hand is told so, once;
+//   - hosting and keeping a seat work when the browser cannot save site data, and the seat token is in no address,
+//     title, history entry, console line or friend's page;
 //   - no console or page errors, and no visible 'NaN', 'undefined' or 'null'.
 //
 // Usage: npm run test:mp       SHOTS=/some/dir npm run test:mp   also saves screenshots.
@@ -415,6 +418,197 @@ async function main() {
       await shot(host, 'host-results');
       await shot(ann, 'ann-results');
       return `${annRows} players in the standings`;
+    });
+
+    /** Lobby > Host a table for friends > Create table; resolves with the table code once the waiting room shows. */
+    const createTable = async (page, name, { guestCoach = false } = {}) => {
+      await page.goto(`${BASE}/`);
+      await page.waitForSelector('.lb-sec-friends');
+      await page.click('.lb-host-wrap > summary');
+      await page.fill('#mp-host-name', name);
+      if (guestCoach) await page.click('.lb-host label.lb-switch:has-text("Friends get their own private coach")');
+      await page.waitForFunction(() => !document.querySelector('#mp-create').disabled, null, { timeout: 8000 });
+      await page.click('#mp-create');
+      await page.waitForSelector('#mp-wait:not([hidden])', { timeout: 10000 });
+      return new URL(page.url()).searchParams.get('room');
+    };
+    const takeSeatAs = async (page, room, name) => {
+      await page.goto(`${BASE}/?room=${room}`);
+      await page.waitForSelector('#mp-name');
+      await page.fill('#mp-name', name);
+      await page.click('#mp-take-seat');
+      await page.waitForSelector('#mp-wait:not([hidden])');
+    };
+    const toastTexts = (page) => page.evaluate(() => [...document.querySelectorAll('#toasts .toast .toast-text')].map((t) => t.textContent));
+
+    await step('host closes a table before its first hand: a seated friend is told, once', async () => {
+      const sam = await newPlayer(browser, { tag: 'host2', width: 1280, height: 800, theme: 'dark', guest: false });
+      const cleo = await newPlayer(browser, { tag: 'cleo', width: 1024, height: 768, theme: 'dark', guest: true });
+      try {
+        // the title of every dialog either page opens, on whatever page it is at that moment
+        const seen = { sam: [], cleo: [] };
+        for (const [p, who] of [[sam, 'sam'], [cleo, 'cleo']]) {
+          await p.exposeFunction('__dialogSeen', (title) => seen[who].push(title));
+          await p.addInitScript(() => {
+            new MutationObserver((list) => {
+              for (const m of list) for (const n of m.addedNodes) if (n.nodeType === 1 && n.matches('.backdrop')) window.__dialogSeen(n.querySelector('h2').textContent);
+            }).observe(document, { childList: true, subtree: true });
+          });
+        }
+        const room = await createTable(sam, 'Sam');
+        await takeSeatAs(cleo, room, 'Cleo');
+        await sam.click('#mp-leave'); // the waiting room's 'Close table'
+        await sam.waitForSelector('.modal.confirm .btn.danger', { timeout: 3000 });
+        await sam.click('.modal.confirm .btn.danger');
+        await sam.waitForURL(`${BASE}/`, { timeout: 5000 });
+        // the friend: no waiting room, no game, no results sheet; the page says what happened and offers the way out
+        await cleo.waitForSelector('.modal.confirm', { timeout: 5000 });
+        const said = await cleo.evaluate(() => ({ title: document.querySelector('.modal.confirm h2').textContent, text: document.querySelector('.modal.confirm .confirm-text').textContent, buttons: [...document.querySelectorAll('.modal.confirm .modal-actions button')].map((b) => b.textContent) }));
+        check(said.title === 'The host closed the table.', `dialog title: ${said.title}`);
+        check(said.text === 'You can start or join another table from the lobby.' && said.buttons.join() === 'Stay here,Back to the lobby', `dialog: ${JSON.stringify(said)}`);
+        check(await cleo.locator('#mp-wait').isHidden(), 'the waiting room should be gone');
+        check(seen.sam.join('|') === 'Close this table?', `the host should only have confirmed the close: ${JSON.stringify(seen.sam)}`);
+        await cleo.click('.modal.confirm .modal-actions button:has-text("Stay here")');
+        await cleo.waitForSelector('.modal.confirm', { state: 'detached', timeout: 3000 });
+        // a minute later the server closes the room (done here at once): the friend was told already, no second dialog
+        server.mp.rooms.get(room).destroy();
+        await cleo.waitForFunction(() => window.pokerApp.mp.net.status === 'closed', null, { timeout: 5000 });
+        await cleo.waitForTimeout(500);
+        check(seen.cleo.join('|') === 'The host closed the table.', `the friend's dialogs: ${JSON.stringify(seen.cleo)}`);
+        // ... and the menu still leads out
+        await cleo.click('#btn-menu');
+        await cleo.click('#app-menu [data-id="leave"]');
+        await cleo.waitForURL(`${BASE}/`, { timeout: 5000 });
+        return `friend told once: '${said.title}'`;
+      } finally {
+        await sam.context().close();
+        await cleo.context().close();
+      }
+    });
+
+    await step('storage that cannot be written: hosting works, the token is in no address, seats survive a lost connection and a reload', async () => {
+      /**
+       * A player whose browser cannot write site data: 'blocked' = the browser blocks it (reading localStorage or
+       * sessionStorage throws), 'quota' = every write fails, 'full' = only localStorage is full (sessionStorage works).
+       */
+      const noStorage = async (tag, guest, how) => {
+        const page = await newPlayer(browser, { tag, width: 1280, height: 800, theme: 'dark', guest });
+        page.said = []; // every console line, to check that the token is never logged
+        page.on('console', (m) => page.said.push(m.text()));
+        page.urls = []; // every address the tab had, lobby included (the browser's history keeps them all)
+        page.on('framenavigated', (f) => f === page.mainFrame() && page.urls.push(f.url()));
+        await page.addInitScript((how) => {
+          if (how === 'blocked') {
+            for (const k of ['localStorage', 'sessionStorage'])
+              Object.defineProperty(window, k, {
+                configurable: true,
+                get() {
+                  throw new DOMException('Access is denied for this document.', 'SecurityError');
+                },
+              });
+          } else {
+            const write = Storage.prototype.setItem;
+            Storage.prototype.setItem = function (...a) {
+              if (how === 'quota' || this === window.localStorage) throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
+              return write.apply(this, a);
+            };
+          }
+          const Real = window.WebSocket;
+          window.__sockets = [];
+          window.WebSocket = class extends Real {
+            constructor(...a) {
+              super(...a);
+              window.__sockets.push(this);
+            }
+          };
+        }, how);
+        return page;
+      };
+      const me = (page) => page.evaluate(() => ({ ...window.pokerApp.mp.you, kept: window.pokerApp.mp.seatKept, start: !!document.querySelector('#mp-start'), coachButton: !!document.querySelector('#btn-coach') }));
+      const plain = (you) => ({ ...you, token: you.token ? '(set)' : null });
+      /** Where the token must never be: an address the tab had, the title, the history entry, window.name, the page. */
+      const nowhere = async (page, token, who) => {
+        check(token && token.length >= 16, `${who}: no token to look for`);
+        check(!page.urls.some((u) => u.includes('#') || u.includes(token)), `${who}: an address carried the token or a fragment: ${JSON.stringify(page.urls.map((u) => u.replace(token, '<token>')))}`);
+        const where = await page.evaluate((t) => {
+          const nav = performance.getEntriesByType('navigation').map((e) => e.name);
+          return { address: location.href.includes(t) || nav.some((n) => n.includes(t)), title: document.title.includes(t), history: JSON.stringify(history.state ?? null).includes(t), name: window.name, page: document.documentElement.outerHTML.includes(t) };
+        }, token);
+        check(!where.address && !where.title && !where.history && where.name === '' && !where.page, `${who}: the token is left in ${JSON.stringify(where)}`);
+        check(!page.said.some((line) => line.includes(token)), `${who}: a console line contains the token`);
+      };
+      const sam = await noStorage('host-blocked', false, 'blocked');
+      const dee = await noStorage('dee-quota', true, 'quota');
+      const eve = await noStorage('eve-blocked', false, 'blocked'); // gets her own coach at Tia's table: not a coach-less guest
+      const tia = await noStorage('host-full', false, 'full');
+      const copycat = await newPlayer(browser, { tag: 'copycat', width: 1024, height: 768, theme: 'dark', guest: true });
+      try {
+        // 1. site data blocked: the creator still arrives as the host (not on the join form of their own table)
+        const room = await createTable(sam, 'Sam');
+        const host = await me(sam);
+        check(host.isHost && host.seat === 0 && host.start, `the creator should be the host with a Start button: ${JSON.stringify(plain(host))}`);
+        check(host.kept === 'none', `nothing can be saved: the page itself keeps the seat, is '${host.kept}'`);
+        check((await toastTexts(sam)).includes('Browser storage is unavailable: your seat is lost if you reload or leave this page.'), `the host should be told once what keeps the seat: ${JSON.stringify(await toastTexts(sam))}`);
+        check(sam.url() === `${BASE}/?room=${room}` && (await sam.inputValue('#mp-link')).endsWith(`/?room=${room}`), 'the address and the invite link are the plain table link');
+        await nowhere(sam, host.token, 'host');
+        // a guest who opens the host's address gets the join form, not the host seat
+        await copycat.goto(sam.url());
+        await copycat.waitForSelector('#mp-name', { timeout: 10000 });
+        check(!(await copycat.locator('#mp-start').count()), 'a guest with the host address has no Start button');
+        // 2. a friend whose writes all fail keeps the seat when the connection drops
+        await takeSeatAs(dee, room, 'Dee');
+        const seat = (await me(dee)).seat;
+        check(seat > 0, `Dee should be seated: ${seat}`);
+        await dee.evaluate(() => window.__sockets[window.__sockets.length - 1].close());
+        await dee.waitForFunction(() => window.__sockets.length >= 2 && window.pokerApp.mp.net.status === 'connected', null, { timeout: 10000 });
+        const back = await me(dee);
+        check(back.seat === seat && back.name === 'Dee', `after the reconnect Dee should have the same seat: ${JSON.stringify(plain(back))}`);
+        check(await sam.evaluate((i) => window.pokerApp.mp.info.seats[i].connected && window.pokerApp.mp.info.seats[i].name === 'Dee', seat), 'the host should see Dee seated and online');
+        // the host's connection drops too: still the host
+        await sam.evaluate(() => window.__sockets[window.__sockets.length - 1].close());
+        await sam.waitForFunction(() => window.__sockets.length >= 2 && window.pokerApp.mp.net.status === 'connected', null, { timeout: 10000 });
+        check((await me(sam)).isHost && (await me(sam)).start, 'after a lost connection the creator should still be the host');
+        // 3. the game starts; leaving such a seat is not sold as something to come back from
+        await sam.click('#mp-start');
+        for (const p of [sam, dee]) await p.waitForFunction(() => window.pokerApp.controller.tableState() !== null, null, { timeout: 10000 });
+        await sam.click('#btn-menu');
+        await sam.click('#app-menu [data-id="leave"]');
+        await sam.waitForSelector('.modal.confirm', { timeout: 3000 });
+        const leave = await sam.textContent('.modal.confirm .confirm-text');
+        check(/This browser could not save your seat: leaving gives it up\.$/.test(leave) && !/on this device/.test(leave), `leave text: ${leave}`);
+        await sam.click('.modal.confirm .modal-actions button:has-text("Stay")');
+        await nowhere(sam, host.token, 'host at play');
+        check(!dee.said.some((line) => line.includes(host.token)) && !(await dee.evaluate(() => document.documentElement.outerHTML)).includes(host.token), "the host token should be nowhere in a friend's page");
+        // 4. only localStorage full: the tab keeps the seat (sessionStorage), and a reload keeps the host seat
+        const room2 = await createTable(tia, 'Tia', { guestCoach: true });
+        const t = await me(tia);
+        check(t.isHost && t.start && t.kept === 'tab', `full localStorage: ${JSON.stringify(plain(t))}`);
+        check((await toastTexts(tia)).includes('Browser storage is unavailable: your seat is kept in this tab only.'), `the host should be told that the tab keeps the seat: ${JSON.stringify(await toastTexts(tia))}`);
+        await tia.reload();
+        await tia.waitForSelector('#mp-wait:not([hidden])', { timeout: 10000 });
+        check((await me(tia)).isHost && (await me(tia)).start, 'after a reload the creator should still be the host');
+        await nowhere(tia, t.token, 'host with a full localStorage');
+        // 5. site data blocked, a watcher takes a seat at a table where friends get the coach: the page reloads for its
+        //    new role and must keep the seat (handed over in the tab, as from the lobby)
+        await eve.goto(`${BASE}/?room=${room2}`);
+        await eve.waitForSelector('#mp-watch');
+        await eve.click('#mp-watch');
+        await eve.waitForSelector('#mp-take:not([hidden])', { timeout: 10000 });
+        check(!(await me(eve)).coachButton, 'a watcher has no coach');
+        eve.removeAllListeners('dialog');
+        eve.on('dialog', (d) => d.accept('Eve').catch(() => {})); // no saved name: the table asks for one
+        const reloaded = eve.waitForEvent('load', { timeout: 10000 });
+        await eve.click('#mp-take');
+        await reloaded;
+        check(await eve.evaluate(() => performance.getEntriesByType('navigation')[0].type === 'reload'), 'taking the seat should reload the page into the coach page');
+        await eve.waitForFunction(() => window.pokerApp && window.pokerApp.mp && window.pokerApp.mp.you.seat >= 0, null, { timeout: 10000 });
+        const e = await me(eve);
+        check(e.seat > 0 && e.name === 'Eve' && e.coach && e.coachButton && e.kept === 'none', `after the reload Eve should be seated with her coach: ${JSON.stringify(plain(e))}`);
+        await nowhere(eve, e.token, 'friend after the reload');
+        return 'host seat handed over in the tab (blocked) and kept by sessionStorage (full); reconnects and the role reload keep the seats';
+      } finally {
+        for (const p of [sam, dee, eve, tia, copycat]) await p.context().close();
+      }
     });
 
     await step('guest frames: no hidden cards, no coach material', async () => {

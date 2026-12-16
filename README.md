@@ -43,7 +43,7 @@ How it stays fair and private:
 - The host's computer runs the table: it shuffles (crypto RNG), deals and checks every action. A browser only sends "fold / call / raise to X".
 - Each player is sent only what their seat may see: other players' cards arrive only when they are shown down. The coach runs inside your own browser on your own view and nothing about it is ever sent.
 - At a shared table there are no take-backs, skips or speed changes. Players who sit out when a blind is due are dealt in again on the big blind, so sitting out can't dodge blinds.
-- A closed tab keeps the seat: its turns are checked or folded after a short grace, and reopening the link in the same browser gets you back in.
+- A closed tab keeps the seat: its turns are checked or folded after a short grace, and reopening the link in the same browser gets you back in. If the browser cannot save site data (storage full or blocked), hosting and playing still work, but the seat is kept only in that tab (with site data blocked, only until the page is reloaded), and the table says so.
 - If your clock runs out twice in a row you are marked away (cash: sitting out) so the table doesn't wait for you. Press **I'm back** in the action bar to play again.
 
 ## Game modes
