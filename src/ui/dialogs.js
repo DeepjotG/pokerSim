@@ -260,7 +260,7 @@ export function mountDialogs(root, { getSettings, setSettings, controller = null
       group(
         'Gameplay',
         only(shared, el('p.set-note', {}, 'Speed and dealing are set by the table.')),
-        only(!shared, row('Bot speed', 'Realistic varies the think time (never tied to the cards).', seg('speed', [
+        only(!shared, row('Bot speed', 'Realistic varies the think time. Only bots with timing tells take longer or shorter with their cards.', seg('speed', [
           { value: 'realistic', label: 'Realistic' },
           { value: 'normal', label: 'Normal' },
           { value: 'fast', label: 'Fast' },

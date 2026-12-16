@@ -70,10 +70,11 @@ function checkingFactory(log) {
   };
 }
 
-function playTable(ids, { hands, seed, stackBB = 100, ante = 0, anteType = 'classic', mode = 'cash', stacks = null }) {
+/** Play up to `hands` hands; `rebuy` (cash) refills busted stacks, so a short table plays all of them. */
+function playTable(ids, { hands, seed, stackBB = 100, ante = 0, anteType = 'classic', mode = 'cash', stacks = null, rebuy = false }) {
   const log = { decisions: 0, errors: [] };
   const seats = ids.map((id, i) => ({ name: `${id}#${i}`, botId: id, stack: stacks ? stacks[i % stacks.length] * 2 : undefined }));
-  const s = new Session({ mode, seats, smallBlind: 1, bigBlind: 2, ante, anteType, startingStack: stackBB * 2, seed, autoRebuy: false, handsPerLevel: 6 }, { botFactory: checkingFactory(log) });
+  const s = new Session({ mode, seats, smallBlind: 1, bigBlind: 2, ante, anteType, startingStack: stackBB * 2, seed, autoRebuy: rebuy, handsPerLevel: 6 }, { botFactory: checkingFactory(log) });
   const total = s.game.players.reduce((a, p) => a + p.stack, 0);
   let played = 0;
   for (let h = 0; h < hands && !s.over; h++) {
@@ -81,7 +82,8 @@ function playTable(ids, { hands, seed, stackBB = 100, ante = 0, anteType = 'clas
     s.runBots(2000);
     assert.ok(s.isHandOver(), `hand ${h} did not finish (raise war?)`);
     const now = s.game.players.reduce((a, p) => a + p.stack, 0);
-    assert.equal(now, total, `chips not conserved after hand ${h}`);
+    // a rebuy adds chips between hands only: every hand ends with the chips it started with
+    assert.equal(now, rebuy ? s.game.hand.startStacks.reduce((a, x) => a + x, 0) : total, `chips not conserved after hand ${h}`);
     played++;
   }
   return { log, played, session: s };
@@ -322,10 +324,14 @@ test('legality: every non-advisor bot plays thousands of legal hands in mixed ga
 
 test('legality: the advisor-driven bots play legal hands (cash, short, heads-up)', () => {
   const r1 = playTable(ADVISOR_IDS.slice(0, 9), { hands: 30, seed: 7 });
-  const r2 = playTable(['nash', 'gto', 'shark', 'nash', 'adaptive', 'leak-bb-overfold'], { hands: 30, seed: 8, stackBB: 12 });
-  const r3 = playTable(['nash', 'gto'], { hands: 30, seed: 9, stackBB: 10 });
+  // the short tables rebuy: without it, heads-up at 10bb ends when one bot is broke (5 hands with this seed)
+  const r2 = playTable(['nash', 'gto', 'shark', 'nash', 'adaptive', 'leak-bb-overfold'], { hands: 30, seed: 8, stackBB: 12, rebuy: true });
+  const r3 = playTable(['nash', 'gto'], { hands: 30, seed: 9, stackBB: 10, rebuy: true });
   const errors = [...r1.log.errors, ...r2.log.errors, ...r3.log.errors];
   assert.deepEqual(errors.slice(0, 10), [], `${errors.length} illegal decisions`);
+  // README: "the 9 coach-driven bots play 90 more hands"
+  assert.equal(ADVISOR_IDS.length, 9, 'coach-driven bots (README)');
+  assert.deepEqual([r1.played, r2.played, r3.played], [30, 30, 30], 'hands played per table (README: 90 in all)');
 });
 
 test('gimmicks keep their invariants and raise wars always end', () => {

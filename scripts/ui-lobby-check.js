@@ -2,6 +2,8 @@
 // light, against the real bot catalogue (src/bots/catalog.js through src/ui/bridge.js).
 // Checks: every mode produces a valid Session (built and dealt by the harness), picker search / filters / tabs /
 // assign / random / Esc, the bot builder saves a bot that appears under 'My bots' and is seated with its params,
+// its note and sliders say what the saved bot will play (Skill on near-optimal templates, sliders a template never
+// uses, Overbets) and a saved bot opens again for editing,
 // Quick play (first run and last setup), Mystery, assists, seed; no console errors, no horizontal overflow, no
 // 'undefined' / 'NaN' / 'null' on screen, 44 px touch targets on the phone.
 // Usage: node scripts/ui-lobby-check.js            (SHOTS=<dir> saves lobby-*.png screenshots there)
@@ -461,6 +463,67 @@ async function modeMatrix(page, tag) {
     await page.keyboard.press('Escape');
     await closedPicker(page);
     assert(!(await page.$eval('[data-target="seat-1"]', (b) => b.textContent.includes('Test Rock'))), 'seat refilled after delete');
+  });
+
+  await check('desktop dark: builder note and sliders say what the saved bot plays (Skill, ignored sliders, Overbets)', async () => {
+    await openPicker(page, 'seat-1');
+    await page.click('[data-action="create"]');
+    await page.waitForSelector('.bb-dialog');
+    const tpl = (id) => page.selectOption('.bb-dialog select[id^="bb-tpl"]', id);
+    const set = (k, v) =>
+      page.$eval(`.bb-row[data-key="${k}"] input, .bb-row[data-key="${k}"] select`, (e, x) => {
+        e.value = String(x);
+        e.dispatchEvent(new Event('input', { bubbles: true }));
+      }, v);
+    const row = (k) =>
+      page.$eval(`.bb-row[data-key="${k}"]`, (r) => {
+        const i = r.querySelector('input, select');
+        const d = i.getAttribute('aria-describedby');
+        return { val: r.querySelector('output').textContent, off: i.disabled, said: d ? document.getElementById(d).textContent : '' };
+      });
+    const note = () => page.textContent('.bb-note');
+    const disabled = () => page.$$eval('.bb-row input, .bb-row select', (n) => n.filter((x) => x.disabled).map((x) => x.closest('.bb-row').dataset.key));
+    assert((await row('overbet')).val === '2%', `Overbets shows the template's 2%: ${(await row('overbet')).val}`);
+    // Solver-lite: Tilt alone keeps Skill 100% and has no effect; a play slider drops Skill, its own reset brings it back
+    await tpl('gto');
+    await set('tilt', 1);
+    const tilt = await row('tilt');
+    assert((await row('skill')).val === '100%' && tilt.said === 'No effect at Skill 100%' && !tilt.off, `Tilt on Solver-lite: ${JSON.stringify(tilt)}`);
+    assert(/Your change to Tilt has no effect at Skill 100%/.test(await note()), `note: ${await note()}`);
+    await set('vpip', 0.4);
+    assert((await row('skill')).val === '0%' && (await row('tilt')).said === '', 'a play slider drops Skill to 0% and Tilt plays');
+    await page.click('.bb-row[data-key="vpip"] .bb-reset');
+    assert((await row('skill')).val === '100%', `VPIP's reset restores Skill: ${(await row('skill')).val}`);
+    // a gimmick reads no slider: all switched off, its own stats shown
+    await tpl('callbot');
+    const all = await page.$$eval('.bb-row', (n) => n.length);
+    assert((await disabled()).length === all, `Always call: ${(await disabled()).length} of ${all} sliders off`);
+    assert((await row('vpip')).said === 'Not used by Always call', 'reason read out with the slider');
+    assert((await page.textContent('.bb-style')) === 'Calls everything' && /own target stats/.test(await page.textContent('.bb-fine')), 'its own style and stats');
+    // the Pot-Odds Robot: the calling extras its price rule skips
+    await tpl('math');
+    assert(JSON.stringify((await disabled()).sort()) === JSON.stringify(['drawChase', 'float', 'heroCall', 'sticky']), `Pot-Odds Robot: ${await disabled()}`);
+    assert(/never use Sticky, Draw chasing, Hero calls or Float/.test(await note()), `note: ${await note()}`);
+    await page.setViewportSize(PHONE);
+    await tpl('callbot');
+    await noOverflow(page, 'builder, every slider off, phone width');
+    await cleanText(page, 'builder notes');
+    await page.setViewportSize(DESKTOP);
+    // a saved bot opens again for editing, with its sliders and the same marks
+    await tpl('math');
+    await page.fill('.bb-input', 'Robot copy');
+    await page.click('.bb-dialog [data-action="save"]');
+    await page.waitForSelector('.bb-dialog', { state: 'detached' });
+    await page.click('.bp-card[data-bot^="custom:"] [data-action="edit"]');
+    await page.waitForSelector('.bb-dialog');
+    assert(/Robot copy/.test(await page.textContent('.bb-title')) && (await row('float')).off, 'the saved bot opens for editing');
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('.bb-dialog', { state: 'detached' });
+    await page.click('.bp-card[data-bot^="custom:"] [data-action="delete"]');
+    await page.click('.bp-card[data-bot^="custom:"] [data-action="delete"]');
+    await page.keyboard.press('Escape');
+    await closedPicker(page);
+    noErrors(page, 'builder notes');
   });
 
   await check('desktop dark: Mystery, assists, seed, difficulty slider', async () => {

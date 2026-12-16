@@ -351,12 +351,18 @@ export class Session {
     };
   }
 
-  /** Let the bot whose turn it is act. Returns { seat, action, event, decision }. */
-  botAct() {
+  /**
+   * The decision of the bot whose turn it is, made once per spot and played by the next botAct(). A table can ask for
+   * it before the bot acts (botThinkMs) without changing what the bot plays or any random stream. It belongs to this
+   * exact spot: the same hand object (a take-back or a new hand replaces it), the same number of actions, the same seat.
+   */
+  _botDecision() {
     const seat = this.toAct;
     if (seat < 0) throw new Error('Nobody to act');
     const bot = this.bots[seat];
     if (!bot) throw new Error('It is the human player to act');
+    const p = this._planned;
+    if (p && p.hand === this.game.hand && p.n === this.decisions.length && p.seat === seat) return p;
     const view = this.game.viewFor(seat);
     let d;
     try {
@@ -364,6 +370,23 @@ export class Session {
     } catch (err) {
       d = { type: 'check', reason: `bot error: ${err.message}` };
     }
+    this._planned = { hand: this.game.hand, n: this.decisions.length, seat, view, d };
+    return this._planned;
+  }
+
+  /**
+   * Timing tells: the think time (ms) the decision of the bot to act suggests (the Timing tells slider, policy.js), or
+   * null for a bot without one. The bot decides now; botAct() then plays that same decision.
+   */
+  botThinkMs() {
+    const t = this._botDecision().d.thinkMs;
+    return Number.isFinite(t) && t > 0 ? t : null;
+  }
+
+  /** Let the bot whose turn it is act. Returns { seat, action, event, decision }. */
+  botAct() {
+    const { seat, view, d } = this._botDecision();
+    this._planned = null;
     const action = legalize(d, view.legal);
     const event = this.game.act(action);
     const rec = { seat, street: view.street, action, event, reason: d.reason || '', tag: d.tag || null, mix: d.mix || null };

@@ -74,7 +74,8 @@ A seed replays identical cards.
 Every bot card shows its style, a summary, **how to beat it**, and its target VPIP / PFR / AF / WTSD.
 
 - **Short-stack styles** (and custom bots made from them) buy in short, never deeper than the table. In a cash game with rebuys, hosted tables included, once one holds more than 2.5 buy-ins it cashes out and sits back down short, as a real short-stacker would.
-- **Custom bots:** an untouched copy plays exactly like its template. On a near-optimal template, moving any style slider sets Skill to 0 so your sliders take effect; set Skill in between to blend the two.
+- **Custom bots:** an untouched copy plays exactly like its template. On a near-optimal template, moving a play slider (any outside the Brain group) sets Skill to 0 so your sliders take effect, and putting the last one back restores it; set Skill in between to blend the two. The builder marks the sliders a template never uses: the gimmicks use none and the Shapeshifter only Skill, Blunders and Thinking depth, so their copies show the template's own stats.
+- **Timing tells:** a bot with the Timing tells slider takes longer with its big hands (the nervous beginner) or acts faster with them (the Hollywood actor), within 0.4x to 2.5x of the usual delay and never at Instant speed. Every other bot's tempo never depends on its cards.
 
 ## Coach & Stats overlay
 

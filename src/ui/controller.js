@@ -30,17 +30,29 @@
 import { Session, payoutsFor } from '../game/session.js';
 import { RNG, randomSeed } from '../core/rng.js';
 import { buildTableState, timelineFor } from '../game/tablestate.js';
-import { createBot, advise, gradeDecision } from './bridge.js';
+import { createBot, advise, gradeDecision, tellScale } from './bridge.js';
 import { fmtAmt } from './format.js';
 import { trimAdvice, trimCursor, ownActionNumber } from './decisionlog.js';
 
 /**
  * Base delay (ms) between bot actions per speed setting; street/runout animations scale with it.
- * 'realistic' = per-decision think time drawn uniformly from 0.5-2.2 s (cosmetic only: it never depends on the
- * bot's cards or decision, so timing carries no tells). 'slow' and 'turbo' are accepted aliases.
+ * 'realistic' = per-decision think time drawn uniformly from 0.5-2.2 s. The delay never depends on a bot's cards,
+ * except through the Timing tells slider (see botDelayMs). 'slow' and 'turbo' are accepted aliases.
  */
 export const SPEEDS = { realistic: 1100, normal: 650, fast: 180, instant: 0, slow: 1100, turbo: 60 };
 export const SPEED_ORDER = ['realistic', 'normal', 'fast', 'instant'];
+
+/**
+ * Delay (ms) before a bot acts at `speed`. A decision's timing tell (`thinkMs`: bots with the Timing tells slider,
+ * such as the Nervous beginner and the Hollywood actor) stretches or shortens it by tellScale, 0.4x to 2.5x; nothing
+ * else about the decision does. Degenerate raise wars (`raises` this street >= 6) are compressed so they do not take
+ * a minute to watch. `random` draws the 'realistic' think time. Instant stays 0.
+ */
+export function botDelayMs(speed, { thinkMs = null, raises = 0, random = Math.random } = {}) {
+  const war = raises >= 6 ? Math.min(1, 6 / raises) * 0.25 : 1;
+  const base = speed === 'realistic' ? 500 + random() * 1700 : SPEEDS[speed] ?? SPEEDS.normal;
+  return Math.round(base * war * tellScale(thinkMs));
+}
 
 export const DEFAULT_CONTROLLER_SETTINGS = {
   speed: 'normal',
@@ -282,11 +294,13 @@ export class Controller {
   }
 
   _botDelay() {
-    const h = this.session && this.session.hand;
-    // degenerate raise wars (e.g. two min-raising bots) are compressed so they do not take a minute to watch
-    const war = h && h.raisesThisStreet >= 6 ? Math.min(1, 6 / h.raisesThisStreet) * 0.25 : 1;
-    if (this.settings.speed === 'realistic') return Math.round((500 + Math.random() * 1700) * war); // cosmetic only
-    return Math.round((SPEEDS[this.settings.speed] ?? SPEEDS.normal) * war);
+    const s = this.session;
+    const h = s && s.hand;
+    const speed = this.settings.speed;
+    // Timing tells: the bot decides now and plays that decision when the delay is over (Session.botThinkMs), so its
+    // tell can pace it without changing what it plays. Instant has no delay to pace.
+    const paced = s && !s.isHandOver() && !s.isHumanTurn() && (SPEEDS[speed] ?? SPEEDS.normal) > 0;
+    return botDelayMs(speed, { thinkMs: paced ? s.botThinkMs() : null, raises: h ? h.raisesThisStreet : 0 });
   }
 
   /** Scale an animation duration (ms at 'normal' speed) to the current speed. */

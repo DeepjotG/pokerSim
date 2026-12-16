@@ -12,7 +12,8 @@
 //                   fingerprint { vpip, pfr, af, wtsd: [lo, hi] | null, ...extra } }.
 //   BOT_GROUPS      lobby picker groups { id, label, tiers? | ids? } (every bot is in at least one group).
 //   TABLE_PRESETS   { id, name, description, bots: [ids...] } (cycled over the bot seats).
-//   getBot(id), describeParams(params), paramsFor(def), customParams(base, edits), PARAM_KEYS.
+//   getBot(id), describeParams(params), paramsFor(def), customParams(base, edits), ignoredParams(base, edits),
+//   PARAM_KEYS.
 //
 // FINGERPRINTS are MEASURED, not wished for: every range below was checked with scripts/calibrate-bots.js on the
 // standard test table (STT: 6-max, 100bb constant stacks, the bot in seat 0 vs ABC, ABC, TAG, fish and nit)
@@ -87,7 +88,7 @@ export const PARAMS = [
   num('betSize', 'Bet size (x pot)', 'Sizing', 0.2, 2, 0.05, 0.6, 'Typical postflop bet as a fraction of the pot (slightly smaller on the flop, bigger on the river).'),
   num('sizeNoise', 'Size randomness', 'Sizing', 0, 0.6, 0.05, 0.1, 'Random spread around its usual bet sizes.'),
   num('sizeTell', 'Size tell', 'Sizing', -1, 1, 0.1, 0.2, 'How bet size follows hand strength: +1 big means strong, -1 big means weak (reverse tell), 0 balanced.'),
-  num('overbet', 'Overbets', 'Sizing', 0, 1, 0.05, 0.02, 'Chance of a 1.5-3x pot overbet (or a jam) with a polarized hand: the nuts or air.'),
+  num('overbet', 'Overbets', 'Sizing', 0, 1, 0.01, 0.02, 'Chance of a 1.5-3x pot overbet (or a jam) with a polarized hand: the nuts or air.'),
   // ---- Brain
   {
     key: 'rangeModel',
@@ -108,7 +109,7 @@ export const PARAMS = [
   num('adapt', 'Adaptation', 'Brain', 0, 1, 0.05, 0, 'How strongly it exploits tendencies it has measured on its opponents (only once the evidence is solid).'),
   num('tilt', 'Tilt', 'Brain', 0, 1, 0.05, 0, 'How badly it steams after bad beats and big losses (plays looser and wilder while tilted).'),
   num('tiltDecay', 'Tilt cool-down (hands)', 'Brain', 5, 100, 5, 20, 'Hands for its tilt to halve.'),
-  num('tells', 'Timing tells', 'Brain', -1, 1, 0.1, 0, 'Suggested think time follows strength: + slow with big hands, - fast with big hands, 0 steady tempo.'),
+  num('tells', 'Timing tells', 'Brain', -1, 1, 0.1, 0, 'How long it takes to act follows its strength: + slow with big hands, - fast with big hands, 0 steady tempo (no effect at Instant speed).'),
 ];
 
 export const PARAM_KEYS = PARAMS.map((p) => p.key);
@@ -1077,6 +1078,50 @@ export function customParams(base, edits = null) {
   const shaped = PARAM_KEYS.some((k) => !BRAIN_KEYS.has(k) && full[k] !== basis[k]);
   if (base && base.engine === 'advisor' && shaped && full.skill >= 1) merged.skill = 0;
   return merged;
+}
+
+// What a template's own logic never reads (src/bots/special.js, policy.js), by special module: `keeps` = the only
+// sliders it reads, `skips` = sliders it never reads, `reads` = sliders its own decisions read even at Skill 100%.
+const OWN_LOGIC = {
+  // the gimmicks decide every action themselves, before Skill and Blunders are looked at
+  random: { keeps: [] },
+  callbot: { keeps: [] },
+  raisebot: { keeps: [] },
+  jambot: { keeps: [] },
+  checkfold: { keeps: [] },
+  // the Shapeshifter plays its current persona's parameters and keeps only these of its own
+  shapeshifter: { keeps: ['skill', 'blunder', 'sims'] },
+  // the short-stacker's sticky rule depends on the stack-to-pot ratio alone
+  shortstack: { skips: ['sticky'] },
+  // its preflop limp-or-shove decisions use the VPIP slider whatever Skill says
+  limpShover: { reads: ['vpip'] },
+  // the Learner's counter-strategies are as strong as its Adaptation slider
+  adaptive: { reads: ['adapt'] },
+};
+// a hard calling rule decides every call by itself: the Pot-Odds Robot calls on the price alone
+const RULE_SKIPS = { price: ['sticky', 'drawChase', 'heroCall', 'float'] };
+
+/**
+ * Sliders that change nothing on a custom bot built on `base` with the slider values `params` (the same rules the bot
+ * factory plays by): { key: 'own' | 'skill' }. 'own': the template's own logic never reads it. 'skill': at Skill 100%
+ * the near-optimal mix plays every decision the template does not make by its own rules, so only Blunders (and what
+ * those rules read) still count; on a near-optimal template that applies to the Brain sliders only, because moving a
+ * play slider drops Skill to 0 (customParams).
+ */
+export function ignoredParams(base, params = null) {
+  const out = {};
+  const own = (base && base.special && OWN_LOGIC[base.special]) || {};
+  for (const k of PARAM_KEYS) if ((own.keeps && !own.keeps.includes(k)) || (own.skips && own.skips.includes(k))) out[k] = 'own';
+  for (const k of (base && base.callRule && RULE_SKIPS[base.callRule]) || []) out[k] = 'own';
+  const skill = params ? { ...paramsFor(base), ...customParams(base, params) }.skill : paramsFor(base).skill;
+  if (skill >= 1) {
+    for (const k of PARAM_KEYS) {
+      if (out[k] || k === 'skill' || k === 'blunder' || (own.reads && own.reads.includes(k))) continue;
+      if (base && base.engine === 'advisor' && !BRAIN_KEYS.has(k)) continue;
+      out[k] = 'skill';
+    }
+  }
+  return out;
 }
 
 export function paramsFor(def, extra = null) {

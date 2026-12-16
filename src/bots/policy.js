@@ -38,6 +38,9 @@
 //            draw premium, calibration shift or sticky/hero-call overrides; 'pairs' (the station) never folds a
 //            pair made with its own cards. Fold and call reasons quote the bar the decision used (barText). Bet sizes: betSize x street multiplier, sizeNoise, sizeTell (size follows strength), overbets,
 //            min-raises and jams, and a commitment rule (a raise of 40%+ of the stack becomes all-in).
+//   Timing   with `tells` set, a decision carries thinkMs (slow with strong hands when tells > 0, fast when < 0);
+//            tellScale(thinkMs) is the factor the table applies to its own bot delay (src/ui/controller.js,
+//            src/net/room.js). It is computed from the decision alone and draws nothing from the RNG.
 //   Raise wars  from the 4th raise of a street on it never makes another non-all-in raise: value hands move all-in,
 //            everything else calls (capRaiseWar), so bot-vs-bot raise wars always end.
 //   The calibration knobs env.cal = { v (entry widths), p (raise widths), t (3-bet band), b (c-bet rate), a (postflop
@@ -1311,9 +1314,21 @@ export function finalize(view, d) {
   return L.toCall > 0 ? { ...d, type: 'fold' } : { ...d, type: 'check' };
 }
 
+/** Think time (ms) of a decision that tells nothing: the steady tempo the timing tells are measured against. */
+const STEADY_THINK_MS = 1100;
+
 /** Suggested think time (ms) for timing tells: strength-correlated (tells > 0) or reversed (tells < 0). */
 function thinkTime(view, P, d) {
   const strong = d.tag === 'value' || d.tag === 'raise-value' || d.tag === 'slowplay' || d.tag === 'xr-value' || d.tag === 'open' || d.tag === '3bet' || d.tag === '4bet';
   const s = strong ? 1 : d.type === 'fold' || d.type === 'check' ? 0 : 0.5;
-  return Math.round(clamp(1100 * (1 + 0.7 * P.tells * (s - 0.5) * 2), 250, 3000));
+  return Math.round(clamp(STEADY_THINK_MS * (1 + 0.7 * P.tells * (s - 0.5) * 2), 250, 3000));
+}
+
+/**
+ * Timing tells at the table: the factor by which a decision's thinkMs stretches (or shortens) the table's normal bot
+ * delay, kept within 0.4x - 2.5x so a tell never stalls the game or turns into an instant action. 1 without a tell.
+ */
+export function tellScale(thinkMs) {
+  if (!Number.isFinite(thinkMs) || thinkMs <= 0) return 1;
+  return clamp(thinkMs / STEADY_THINK_MS, 0.4, 2.5);
 }

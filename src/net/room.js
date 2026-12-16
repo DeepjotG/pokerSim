@@ -27,6 +27,7 @@
 
 import { Session, publicRecord, payoutsFor } from '../game/session.js';
 import { createBot as catalogueBot, resolveDef } from '../bots/brain.js';
+import { tellScale } from '../bots/policy.js';
 import { buildTableState, timelineFor } from '../game/tablestate.js';
 import { PROTOCOL_VERSION, CLOSE, ERRORS, LIMITS, HOST_COMMANDS, ROOM_CODE_ALPHABET, ROOM_CODE_LENGTH, sanitizeName, uniqueName, validateClientMessage } from './protocol.js';
 
@@ -37,7 +38,7 @@ export const TIMING = Object.freeze({
   DEAL_MS: 500, // after the deal, before the first decision
   START_MS: 800, // after `start`, before the first deal
   RESUME_MS: 1000, // after a resume / when a waiting table becomes playable
-  THINK_MS: Object.freeze({ normal: [600, 1600], fast: [250, 600] }), // bot "thinking" (independent of the cards)
+  THINK_MS: Object.freeze({ normal: [600, 1600], fast: [250, 600] }), // bot "thinking" (cards matter only through timing tells)
   ANIM_SCALE: Object.freeze({ normal: 1, fast: 0.4 }), // street / showdown animation lengths (Controller timeline)
   AWAY_MS: 400, // an away player's turn is auto-played after this
   GRACE_MS: 3000, // a disconnected player's turn is auto-played after this (not scaled)
@@ -989,12 +990,29 @@ export class Room {
     return Math.round(ms * (TIMING.ANIM_SCALE[this.options.botSpeed] ?? 1) * this.pace);
   }
 
-  _thinkMs() {
+  /**
+   * How long a bot "thinks": one draw from THINK_MS (exactly one draw from the room's RNG per bot turn, whatever the
+   * bot), stretched or shortened by its decision's timing tell (`thinkMs`, the Timing tells slider; tellScale keeps it
+   * within 0.4x - 2.5x). Bots without the slider keep a tempo that never depends on their cards.
+   */
+  _thinkMs(thinkMs = null) {
     const [lo, hi] = TIMING.THINK_MS[this.options.botSpeed] || TIMING.THINK_MS.normal;
     const h = this.session && this.session.hand;
     // degenerate raise wars are compressed, as in single-player
     const war = h && h.raisesThisStreet >= 6 ? Math.min(1, 6 / h.raisesThisStreet) * 0.25 : 1;
-    return Math.round((lo + this.rng.next() * (hi - lo)) * war * this.pace);
+    return Math.round((lo + this.rng.next() * (hi - lo)) * war * tellScale(thinkMs) * this.pace);
+  }
+
+  /** The timing tell of the decision the bot to act has just made (Session.botThinkMs), or null. */
+  _botTell() {
+    const s = this.session;
+    if (!s || s.isHandOver() || s.isHumanSeat(s.toAct)) return null;
+    try {
+      return s.botThinkMs();
+    } catch (err) {
+      this.log('bot decision failed', err);
+      return null;
+    }
   }
 
   /** A deal can happen now: no hand running, not paused/over, nothing already scheduled. */
@@ -1212,7 +1230,12 @@ export class Room {
       const id = ++this.turnSeq;
       this.turn = { id, seat, human: false, deadline: null };
       this._broadcast(() => this._turnMsg(this.turn));
-      this._setTimer(() => this._botStep(), this._thinkMs());
+      // The bot decides now and plays that decision when its think time is over, so a timing tell can pace it. The
+      // time spent deciding is taken off the wait: how long a bot takes never shows how hard it had to think (a
+      // near-optimal bot computes far longer than a simple one, which would give it away at a Mystery table).
+      const t0 = this.now();
+      const tell = this._botTell();
+      this._setTimer(() => this._botStep(), Math.max(0, this._thinkMs(tell) - Math.max(0, this.now() - t0)));
     }, delay);
   }
 

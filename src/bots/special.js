@@ -893,7 +893,9 @@ const mirror = {
     const blend = (x, abc) => 0.8 * x + 0.2 * abc;
     const vpip = post(t.vpip, 0.21);
     const pfr = Math.min(vpip, post(t.pfr, 0.15));
-    const af = Number.isFinite(t.af) ? Math.min(8, t.af) : 2;
+    // AF is bets and raises per call: Infinity means it bets and raises but never calls (as aggressive as it gets, so
+    // the cap), NaN that it has no postflop action yet (the population's 2)
+    const af = t.af === Infinity ? 8 : Number.isFinite(t.af) ? Math.min(8, t.af) : 2;
     const ftb = post(t.ftb, 0.45);
     const wtsd = post(t.wtsd, 0.28);
     const P = {

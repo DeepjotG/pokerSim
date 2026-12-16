@@ -318,7 +318,8 @@ export function openBotPicker(opts = {}) {
     const body = [
       d.summary ? el('p.bp-summary', {}, d.summary) : null,
       pop,
-      el('div.bp-fp-wrap', {}, el('p.bp-fp-h', {}, d.custom ? 'Estimated stats' : 'Target stats'), fingerprintEl(d.fingerprint, { label: `${d.name}: ${d.custom ? 'estimated' : 'target'} stats` })),
+      // a custom bot's stats are estimated from its sliders, unless its template ignores them (customDef: estimated false)
+      el('div.bp-fp-wrap', {}, el('p.bp-fp-h', {}, d.estimated ? 'Estimated stats' : 'Target stats'), fingerprintEl(d.fingerprint, { label: `${d.name}: ${d.estimated ? 'estimated' : 'target'} stats` })),
       d.howToBeat ? el('p.bp-beat', {}, el('strong', {}, 'How to beat it: '), d.howToBeat) : null,
     ];
     const seatBtn = el('button.bp-btn.bp-btn-primary.bp-btn-sm', { type: 'button', 'data-action': 'seat', 'aria-describedby': headId }, 'This seat');

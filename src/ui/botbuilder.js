@@ -4,9 +4,10 @@
 //
 // Also exports the pure helpers shared by the lobby and the bot picker (no DOM access at import time, so they run
 // in Node tests): estimateFingerprint, styleLabel, nearestBot, effectiveParams, loadCustomBots, saveCustomBots,
-// customSeatCfg, botTraits; and two small widgets used by both (fingerprintEl, pipsEl).
+// customSeatCfg, botTraits, copyInfo (what a saved copy will really play: the note, the sliders it ignores) and
+// autoSkill; and two small widgets used by both (fingerprintEl, pipsEl).
 
-import { BOTS, PARAMS, getBot, customParams } from './bridge.js';
+import { BOTS, PARAMS, getBot, customParams, ignoredParams } from './bridge.js';
 import { load, save } from './store.js';
 import { el, clear } from './dom.js';
 import { avatarEl } from './avatar.js';
@@ -163,6 +164,96 @@ export function playedParams(baseDef, values) {
   return 'skill' in eff && eff.skill !== values.skill ? { ...values, skill: eff.skill } : { ...values };
 }
 
+/** True when a play slider of a copy of `def` differs from the template (customParams then drops Skill 100% to 0%). */
+function shapedCopy(def, values) {
+  const t = effectiveParams(def).skill;
+  return playedParams(def, { ...values, skill: t }).skill !== t;
+}
+
+/**
+ * Skill of a copy of a near-optimal template while the user has not set it (`auto`): 0% as soon as a play slider
+ * differs from the template (the factory would count 100% as 0% anyway), the template's value again once none does.
+ * Returns { skill, auto } (auto: Skill is still the automatic value); other templates keep their Skill.
+ */
+export function autoSkill(def, values, auto) {
+  if (!def || def.engine !== 'advisor' || !('skill' in values)) return { skill: values.skill, auto: false };
+  const t = effectiveParams(def).skill;
+  const shaped = shapedCopy(def, values);
+  if (shaped && (auto || values.skill === t)) return { skill: 0, auto: true };
+  if (!shaped && auto) return { skill: t, auto: false };
+  return { skill: values.skill, auto };
+}
+
+const paramLabel = (key) => {
+  const p = editableParams().find((x) => x.key === key);
+  return (p && p.label) || key;
+};
+const listText = (xs, and = 'and') => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} ${and} ${xs[xs.length - 1]}`);
+
+/**
+ * What a saved copy of `def` with these slider values will really do, by the bot factory's own rules (customParams,
+ * ignoredParams): { played, ignored, own, note }.
+ *   played   the values it plays with: Skill as the factory counts it, every ignored slider at the template's value
+ *   ignored  { key: 'own' | 'skill' }: sliders that change nothing, because the template's own logic never reads them
+ *            ('own') or because at Skill 100% the coach's mix makes the decisions ('skill')
+ *   own      it ignores every style slider (the gimmicks, the Shapeshifter): show its own stats, not an estimate
+ *   note     what to tell the user about it ('' = nothing special)
+ */
+export function copyInfo(def, values) {
+  const tpl = effectiveParams(def);
+  const played = playedParams(def, values);
+  const ignored = def ? ignoredParams(def, values) : {};
+  for (const k of Object.keys(ignored)) if (k in tpl) played[k] = tpl[k];
+  const style = editableParams().filter((p) => p.group !== 'Brain');
+  const own = !!def && style.length > 0 && style.every((p) => ignored[p.key] === 'own');
+  return { played, ignored, own, note: def ? copyNote(def, values, tpl, played, ignored, own) : '' };
+}
+
+function copyNote(def, values, tpl, played, ignored, own) {
+  const name = def.name;
+  // the user's own changes that will not play
+  const wasted = Object.keys(ignored).filter((k) => k in values && values[k] !== tpl[k]);
+  const atSkill = wasted.length && wasted.every((k) => ignored[k] === 'skill') ? ' at Skill 100%' : '';
+  const noEffect = wasted.length ? ` ${wasted.length > 1 ? `Your changes to ${listText(wasted.map(paramLabel))} have` : `Your change to ${paramLabel(wasted[0])} has`} no effect${atSkill}.` : '';
+  if (own) {
+    const keeps = editableParams().filter((p) => ignored[p.key] !== 'own');
+    if (!keeps.length) return `${name} plays by its own fixed rule: no slider changes it.`;
+    return `${name} plays by its own logic: only ${listText(keeps.map((p) => p.label))} change it.${noEffect}`;
+  }
+  if (def.engine === 'advisor') {
+    if (played.skill >= 1) return `${name} plays from the coach's near-optimal strategy, not from these sliders. Moving a play slider turns it into a slider-driven bot (Skill drops to 0%).${noEffect}`;
+    if (values.skill >= 1) return `Skill 100% would ignore your sliders, so it counts as 0%. Set Skill to 95% or less to blend ${name}'s play back in.`;
+    if (played.skill <= 0) return `Skill 0%: your sliders play every decision. Raise Skill to blend ${name}'s play back in.`;
+    return `Skill ${Math.round(played.skill * 100)}%: that share of its decisions still plays like ${name} (with its special logic); your sliders play the rest.`;
+  }
+  if (played.skill >= 1) return `Skill 100%: it plays like Solver-lite${def.engine !== 'policy' ? ' outside its own special logic' : ''}, so the sliders marked “no effect” change nothing.`;
+  const parts = [];
+  const skips = Object.keys(ignored).filter((k) => ignored[k] === 'own');
+  if (skips.length) parts.push(`${name}'s own rules never use ${listText(skips.map(paramLabel), 'or')}.`);
+  if (def.engine && def.engine !== 'policy') parts.push(`${name} has its own special logic; the sliders tune only the parts it shares with the standard bot brain.`);
+  return parts.join(' ');
+}
+
+/**
+ * Stats of a template that ignores every style slider (copyInfo own): its own catalogue fingerprint, blended by
+ * Skill and Blunders the way estimateFingerprint blends them (of the two, only the Shapeshifter reads them). Same
+ * shape as estimateFingerprint's result; a stat the catalogue leaves open is null.
+ */
+export function ownFingerprint(def, played) {
+  const f = (def && def.fingerprint) || {};
+  const g = solverStats();
+  const sk = g ? Math.min(1, Math.max(0, pv(played, 'skill'))) : 0;
+  const b = Math.min(1, Math.max(0, pv(played, 'blunder')));
+  const mix = (x, k) => (x * (1 - sk) + ((g && g[k]) ?? x) * sk) * (1 - b) + RANDOM_BOT[k] * b;
+  const out = { ranges: {} };
+  for (const k of ['vpip', 'pfr', 'af', 'wtsd']) {
+    const r = Array.isArray(f[k]) && f[k].length === 2 && f[k].every(Number.isFinite) ? [mix(f[k][0], k), mix(f[k][1], k)] : null;
+    out.ranges[k] = r;
+    out[k] = r ? (r[0] + r[1]) / 2 : null;
+  }
+  return out;
+}
+
 /** Plain-language style of a fingerprint (+ notable habits from the params): { label, tags: [...] }. */
 export function styleLabel(fp, params = null) {
   const vpip = fp.vpip ?? 0;
@@ -247,6 +338,22 @@ export function botTraits(bot) {
 
 // ------------------------------------------------------------------ saved custom bots
 
+// Saved-bot format. Format 1 snapped Overbets to a 0.05 step: the 2% default of most templates showed as 0% and still
+// played 2% (a value within half a step of the template's is not an edit), so every untouched copy was saved with 0%.
+// Format 2 has a 0.01 step, where 0% switches overbets off. A format-1 bot keeps playing what it played: a value
+// within half an old step of the template's reads as the template's.
+const FORMAT = 2;
+const FORMAT1_STEPS = { overbet: 0.05 };
+
+function upgradeBot(c) {
+  const tpl = effectiveParams(getBot(c.base));
+  for (const [k, step] of Object.entries(FORMAT1_STEPS)) {
+    const v = c.params[k];
+    if (typeof v === 'number' && typeof tpl[k] === 'number' && Math.abs(v - tpl[k]) < step / 2 + 1e-9) c.params[k] = tpl[k];
+  }
+  return c;
+}
+
 function cleanBot(b) {
   if (!b || typeof b !== 'object' || typeof b.id !== 'string' || !b.id) return null;
   const name = String(b.name || '').trim().slice(0, 24) || 'My bot';
@@ -255,7 +362,7 @@ function cleanBot(b) {
   if (b.params && typeof b.params === 'object') {
     for (const [k, v] of Object.entries(b.params)) if (typeof v === 'number' ? Number.isFinite(v) : typeof v === 'string') params[k] = v;
   }
-  return { id: b.id.slice(0, 40), name, base, params, created: Number(b.created) || 0, updated: Number(b.updated) || 0 };
+  return { id: b.id.slice(0, 40), name, base, params, created: Number(b.created) || 0, updated: Number(b.updated) || 0, v: FORMAT };
 }
 
 // The list of this visit while it could not be saved (storage full or blocked). Without it, every reader of the
@@ -274,7 +381,7 @@ export function loadCustomBots() {
     const c = cleanBot(b);
     if (c && !seen.has(c.id)) {
       seen.add(c.id);
-      out.push(c);
+      out.push(Number(b.v) >= FORMAT ? c : upgradeBot(c));
     }
   }
   return out.slice(0, MAX_CUSTOM);
@@ -293,12 +400,15 @@ export function customSeatCfg(cb, name = cb.name) {
   return { name, botId: cb.base, bot: { base: cb.base, params: { ...cb.params }, name: cb.name } };
 }
 
-/** The biggest differences between a custom bot and its template, e.g. ['Hands played (VPIP) 22% → 12%']. */
-export function paramChanges(cb, max = 3) {
+/**
+ * The biggest differences between a custom bot and its template, e.g. ['Hands played (VPIP) 22% → 12%'], leaving out
+ * the keys of `skip` (sliders that change nothing, copyInfo).
+ */
+export function paramChanges(cb, max = 3, skip = null) {
   const tpl = effectiveParams(getBot(cb.base));
   const out = [];
   for (const p of editableParams()) {
-    if (!(p.key in (cb.params || {}))) continue;
+    if (!(p.key in (cb.params || {})) || (skip && skip[p.key])) continue;
     const a = tpl[p.key];
     const b = clampParam(p, cb.params[p.key]);
     if (a === b) continue;
@@ -311,15 +421,32 @@ export function paramChanges(cb, max = 3) {
     .map((x) => x.text);
 }
 
+/**
+ * Style label and stats of a custom bot as it will play (copyInfo `info`): an estimate from its sliders, or the
+ * template's own stats when it ignores every style slider.
+ */
+function copyStyle(def, info) {
+  if (!info.own) {
+    const fp = estimateFingerprint(info.played);
+    return { fp, style: styleLabel(fp, info.played) };
+  }
+  const fp = ownFingerprint(def, info.played);
+  const tags = styleLabel({ vpip: fp.vpip ?? 0, pfr: fp.pfr ?? 0, af: fp.af ?? 0, wtsd: fp.wtsd ?? 30 }, { blunder: info.played.blunder }).tags;
+  return { fp, style: { label: def.style || def.name, tags } };
+}
+
 /** Pseudo catalogue entry for a custom bot (for cards, avatars and the preview). */
 export function customDef(cb) {
   const base = getBot(cb.base);
-  const played = playedParams(base, { ...effectiveParams(base), ...cb.params });
-  const fp = estimateFingerprint(played);
-  const style = styleLabel(fp, played);
+  const values = { ...effectiveParams(base), ...cb.params };
+  const info = copyInfo(base, values);
+  const { fp, style } = copyStyle(base, info);
   const baseName = base ? base.name : cb.base;
-  const changes = paramChanges(cb);
+  const changes = paramChanges(cb, 3, info.ignored);
+  // changed sliders that will not play (the template ignores them, or Skill 100% does)
+  const unused = paramChanges(cb, 99).length - paramChanges(cb, 99, info.ignored).length;
   const r = (x) => Math.round(x);
+  const span = (rg, f) => (rg ? [f(rg[0]), f(rg[1])] : null);
   return {
     id: CUSTOM_PREFIX + cb.id,
     customId: cb.id,
@@ -330,18 +457,18 @@ export function customDef(cb) {
     difficulty: base ? base.difficulty : null,
     style: style.label,
     summary: `${style.tags.length ? `${style.tags[0][0].toUpperCase()}${style.tags.slice(0, 3).join(', ').slice(1)}. ` : ''}${
-      changes.length ? `Changed from ${baseName}: ${changes.join('; ')}.` : `Same settings as ${baseName}.`
-    }`,
+      changes.length ? `Changed from ${baseName}: ${changes.join('; ')}.` : unused ? `Plays like ${baseName}.` : `Same settings as ${baseName}.`
+    }${unused ? ` ${unused > 1 ? `${unused} changed sliders have` : 'A changed slider has'} no effect.` : ''}`,
     howToBeat: '',
     base: cb.base,
     baseName,
     fingerprint: {
-      vpip: [r(fp.ranges.vpip[0]), r(fp.ranges.vpip[1])],
-      pfr: [r(fp.ranges.pfr[0]), r(fp.ranges.pfr[1])],
-      af: [+fp.ranges.af[0].toFixed(1), +fp.ranges.af[1].toFixed(1)],
-      wtsd: [r(fp.ranges.wtsd[0]), r(fp.ranges.wtsd[1])],
+      vpip: span(fp.ranges.vpip, r),
+      pfr: span(fp.ranges.pfr, r),
+      af: span(fp.ranges.af, (x) => +x.toFixed(1)),
+      wtsd: span(fp.ranges.wtsd, r),
     },
-    estimated: true,
+    estimated: !info.own,
   };
 }
 
@@ -484,10 +611,18 @@ export function openBotBuilder({ host, template = null, editing = null, seatLabe
   const fallbackId = getBot('abc') ? 'abc' : BOTS[0] ? BOTS[0].id : null;
   let base = editing ? editing.base : template && getBot(template) ? template : fallbackId;
   const baseDef = () => getBot(base);
-  const params = editableParams(); // before `values`: editing a saved bot reads it (pickParams)
+  const params = editableParams(); // before `values`: pickParams reads it (editing a saved bot)
   let values = editing ? { ...effectiveParams(getBot(editing.base)), ...pickParams(editing.params) } : effectiveParams(baseDef());
   let name = editing ? editing.name : baseDef() ? `${(baseDef().short || baseDef().name).slice(0, 14)} copy` : 'My bot';
   let dirty = false;
+  // Skill of a near-optimal template follows its play sliders until the user sets it (autoSkill); a saved 0% next to
+  // an edited play slider is what that rule sets, so it keeps following
+  let skillAuto = !!editing && values.skill === 0 && autoSkill(baseDef(), values, true).auto;
+  const followSkill = () => {
+    const r = autoSkill(baseDef(), values, skillAuto);
+    values.skill = r.skill;
+    skillAuto = r.auto;
+  };
 
   function pickParams(src) {
     const out = {};
@@ -542,11 +677,14 @@ export function openBotBuilder({ host, template = null, editing = null, seatLabe
       }
       const out = el('output.bb-val', { for: id });
       const reset = el('button.bb-reset', { type: 'button', title: 'Back to the template value', 'aria-label': `Reset ${p.label} to the template value` }, '↺');
+      // shown when this slider changes nothing on this template (copyInfo)
+      const hint = el(`p.bb-unused#${id}-unused`, { hidden: true });
       const row = el(
         `div.bb-row${p.options ? '.is-option' : ''}`,
         { 'data-key': p.key },
         el('div.bb-row-head', {}, el('label.bb-row-label', { for: id }, p.label || p.key), reset, out),
         input,
+        hint,
         p.help ? el('p.bb-help', {}, p.help) : null,
       );
       const onInput = () => {
@@ -556,8 +694,10 @@ export function openBotBuilder({ host, template = null, editing = null, seatLabe
         // PFR can never exceed VPIP
         if (p.key === 'vpip' && 'pfr' in values && values.pfr > values.vpip) values.pfr = values.vpip;
         if (p.key === 'pfr' && 'vpip' in values && values.pfr > values.vpip) values.pfr = values.vpip;
-        // a near-optimal template: moving a play slider drops Skill from 100% to 0% so the sliders take effect
-        if (p.key !== 'skill' && 'skill' in values) values.skill = playedParams(baseDef(), values).skill;
+        // a near-optimal template: moving a play slider drops Skill from 100% to 0% so the sliders take effect, and
+        // putting the last one back restores it, until the user sets Skill
+        if (p.key === 'skill') skillAuto = false;
+        else followSkill();
         dirty = true;
         sync();
       };
@@ -566,10 +706,13 @@ export function openBotBuilder({ host, template = null, editing = null, seatLabe
       reset.addEventListener('click', () => {
         const t = effectiveParams(baseDef());
         values[p.key] = t[p.key];
+        if (p.key === 'skill') skillAuto = false;
+        else followSkill();
         sync();
-        input.focus();
+        // a switched-off slider cannot take the focus (and its reset button is hidden now): back to its group
+        (input.disabled ? det.querySelector('summary') : input).focus();
       });
-      rows.set(p.key, { input, out, row, p, reset });
+      rows.set(p.key, { input, out, row, p, reset, hint });
       body.append(row);
     }
     det.append(body);
@@ -583,6 +726,7 @@ export function openBotBuilder({ host, template = null, editing = null, seatLabe
   const predTags = el('div.bb-tags');
   const predFp = el('div.bb-fp');
   const predNear = el('p.bb-near');
+  const predFine = el('p.bb-fine');
   const pred = el(
     'section.bb-pred',
     { 'aria-label': 'Predicted style', 'aria-live': 'polite' },
@@ -591,7 +735,7 @@ export function openBotBuilder({ host, template = null, editing = null, seatLabe
     predTags,
     predFp,
     predNear,
-    el('p.bb-fine', {}, 'Rough estimate from the sliders, fitted to the catalogue’s target stats — not a simulation.'),
+    predFine,
   );
 
   // ---- footer
@@ -613,6 +757,8 @@ export function openBotBuilder({ host, template = null, editing = null, seatLabe
 
   function sync() {
     const tpl = effectiveParams(baseDef());
+    const def = baseDef();
+    const info = copyInfo(def, values);
     for (const [key, r] of rows) {
       const v = values[key];
       if (r.p.options) r.input.value = String(v);
@@ -626,31 +772,30 @@ export function openBotBuilder({ host, template = null, editing = null, seatLabe
         r.input.style.setProperty('--fill', `${Math.round(frac * 1000) / 10}%`);
         r.input.setAttribute('aria-valuetext', fmtParam(r.p, v));
       }
+      // a slider the template never reads is switched off; one that Skill 100% overrides stays movable
+      const why = info.ignored[key];
+      r.row.classList.toggle('is-unused', !!why);
+      r.input.disabled = why === 'own';
+      r.hint.hidden = !why;
+      r.hint.textContent = why === 'own' ? `Not used by ${def.name}` : why ? 'No effect at Skill 100%' : '';
+      if (why) r.input.setAttribute('aria-describedby', r.hint.id);
+      else r.input.removeAttribute('aria-describedby');
     }
     for (const g of groupEls.values()) {
       const c = g.keys.filter((k) => values[k] !== tpl[k]).length;
       g.badge.textContent = c ? `${c} changed` : '';
     }
-    const def = baseDef();
-    const full = playedParams(def, values);
-    const pctSkill = Math.round((full.skill ?? 0) * 100);
-    let note = '';
-    if (def && def.engine === 'advisor') {
-      const edited = Object.keys(values).some((k) => k !== 'skill' && k !== 'blunder' && values[k] !== tpl[k]);
-      if (!edited) note = `${def.name} plays from the coach's near-optimal strategy, not from these sliders. Moving a play slider turns it into a slider-driven bot (Skill drops to 0%).`;
-      else if (values.skill >= 1) note = `Skill 100% would ignore your sliders, so it counts as 0%. Set Skill to 95% or less to blend ${def.name}'s play back in.`;
-      else note = `Skill ${pctSkill}%: that share of its decisions still plays like ${def.name} (with its special logic); your sliders play the rest.`;
-    } else if (def && def.engine && def.engine !== 'policy') {
-      note = `${def.name} has its own special logic; the sliders tune only the parts it shares with the standard bot brain.`;
-    }
-    tplNote.textContent = note;
+    // the note, the preview and the saved bot's card all describe what the bot factory will play (copyInfo)
+    tplNote.textContent = info.note;
     tplNote.hidden = !tplNote.textContent;
-    const fp = estimateFingerprint(full);
-    const st = styleLabel(fp, full);
+    const { fp, style: st } = copyStyle(def, info);
     predStyle.textContent = st.label;
     clear(predTags).append(...st.tags.map((t) => el('span.bb-tag', {}, t)));
-    clear(predFp).append(fingerprintEl(fp.ranges, { point: fp, label: 'Estimated stats' }));
-    const near = nearestBot(fp);
+    clear(predFp).append(info.own ? fingerprintEl(fp.ranges, { label: `${def.name}: target stats` }) : fingerprintEl(fp.ranges, { point: fp, label: 'Estimated stats' }));
+    predFine.textContent = info.own
+      ? `${def.name}’s own target stats: it ignores the style sliders.`
+      : 'Rough estimate from the sliders, fitted to the catalogue’s target stats — not a simulation.';
+    const near = info.own ? def : nearestBot(fp);
     clear(predNear);
     if (near) predNear.append(el('span.bb-near-l', {}, 'Closest catalogue bot'), el('span.bb-near-b', {}, botAvatar(near, { size: 24 }), el('span', {}, near.name)));
   }
@@ -658,6 +803,7 @@ export function openBotBuilder({ host, template = null, editing = null, seatLabe
   function setTemplate(id) {
     base = id;
     values = effectiveParams(baseDef());
+    skillAuto = false;
     if (!dirtyName) {
       const d = baseDef();
       name = d ? `${(d.short || d.name).slice(0, 14)} copy` : name;
@@ -674,16 +820,22 @@ export function openBotBuilder({ host, template = null, editing = null, seatLabe
   tplSelect.addEventListener('change', () => setTemplate(tplSelect.value));
   resetAll.addEventListener('click', () => {
     values = effectiveParams(baseDef());
+    skillAuto = false;
     sync();
   });
   randomBtn.addEventListener('click', () => {
+    // sliders the template never reads stay at its values
+    const unused = ignoredParams(baseDef());
+    const tpl = effectiveParams(baseDef());
     for (const p of params) {
-      if (p.options) values[p.key] = optionValue(p.options[Math.floor(Math.random() * p.options.length)]);
+      if (unused[p.key] === 'own') values[p.key] = tpl[p.key];
+      else if (p.options) values[p.key] = optionValue(p.options[Math.floor(Math.random() * p.options.length)]);
       else values[p.key] = clampParam(p, p.min + Math.random() * (p.max - p.min));
     }
     // keep the result playable: no more than a little blundering, PFR <= VPIP
-    if ('blunder' in values) values.blunder = clampParam(rows.get('blunder').p, Math.random() * 0.2);
+    if ('blunder' in values && unused.blunder !== 'own') values.blunder = clampParam(rows.get('blunder').p, Math.random() * 0.2);
     if ('vpip' in values && 'pfr' in values && values.pfr > values.vpip) values.pfr = values.vpip;
+    skillAuto = false;
     dirty = true;
     sync();
   });

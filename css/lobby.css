@@ -2116,6 +2116,24 @@
   line-height: 1.35;
   color: var(--lb-text-2);
 }
+/* a slider that changes nothing on this template: dimmed, with the reason above its help text */
+.bb-row.is-unused .bb-row-label,
+.bb-row.is-unused .bb-val,
+.bb-row.is-unused .bb-range,
+.bb-row.is-unused .bb-select {
+  opacity: 0.55;
+}
+.bb-row .bb-range:disabled,
+.bb-row .bb-select:disabled {
+  cursor: not-allowed;
+}
+.bb-unused {
+  margin: 0 0 2px;
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1.35;
+  color: var(--lb-text);
+}
 .bb-backdrop .bb-row .bb-select {
   min-height: 36px;
   margin: 4px 0;
