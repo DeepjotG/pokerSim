@@ -15,6 +15,7 @@ import { el, clear } from './dom.js';
 import { cardName } from './format.js';
 import { classifyHand } from '../strategy/handinfo.js';
 import { lossOf, lossIsExact } from './hud.js';
+import { decisionForAction } from './decisionlog.js';
 
 const STREET_NAMES = { preflop: 'Preflop', flop: 'Flop', turn: 'Turn', river: 'River' };
 const VERB = { fold: 'folds', check: 'checks', call: 'calls', bet: 'bets', raise: 'raises to' };
@@ -327,10 +328,10 @@ export function mountReplay({ stage, table, controls, controller, getSettings = 
     ui.label.textContent = f.label;
     ui.title.textContent = `Replaying hand #${f.handNumber}`;
     ui.sub.textContent = `${STREET_NAMES[f.street] || ''} · ${pos + 1}/${frames.length}`;
-    // the coach's grade at the hero's decisions
+    // the coach's grade at the hero's decisions (an own action may have none: decisionlog.js)
     clear(ui.grade);
     if (f.heroAct >= 0) {
-      const d = heroDecisions[f.heroAct];
+      const d = decisionForAction(heroDecisions, f.heroAct);
       if (d && d.grade) {
         const g = d.grade;
         const tone = ['mistake', 'blunder'].includes(g.grade) ? 'bad' : g.grade === 'inaccuracy' ? 'warn' : 'good';

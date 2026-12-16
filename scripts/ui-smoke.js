@@ -193,6 +193,22 @@ async function visitOverlayTabs(page, where, { tap = false } = {}) {
   return tabs;
 }
 
+/**
+ * Open an overlay tab and wait until it is drawn anew. What an earlier render (or an earlier game) left in the panel is
+ * cleared first, so the checks that follow never read a stale panel.
+ */
+async function freshTab(page, id, opts = {}) {
+  await page.evaluate(
+    ({ id, opts }) => {
+      document.querySelector(`#ov-panel-${id}`).replaceChildren();
+      window.pokerApp.overlay.setTab(id, { open: true, ...opts });
+      window.pokerApp.overlay.refresh();
+    },
+    { id, opts },
+  );
+  await page.waitForFunction((t) => document.querySelector(`#ov-panel-${t}`).childElementCount > 0, id, { timeout: 5000 });
+}
+
 // ------------------------------------------------------------------ the run
 
 const server = await startServer(PORT);
@@ -284,6 +300,96 @@ try {
     check(!st.open && !st.paused, `replay did not close cleanly: ${JSON.stringify(st)}`);
     await page.evaluate(() => window.pokerApp.setSettings({ autoDeal: true }));
     return `hand #${n}: '${label}'`;
+  });
+
+  await step(page, 'Review and replay: an own action without a stored decision shows no grade, the later ones keep theirs', async () => {
+    // a finished hand in which the hero acted at least twice (check or call until there is one)
+    await page.evaluate(() => window.pokerApp.setSettings({ autoDeal: false }));
+    const pick = () =>
+      page.evaluate(() => {
+        const c = window.pokerApp.controller;
+        const s = c.session;
+        const kept = s.history.map((r) => r.number).reverse();
+        const ok = (n) => {
+          const ds = c.decisions.filter((d) => d.handNumber === n);
+          const own = s.history.find((r) => r.number === n).events.filter((e) => e.type === 'action' && e.player === s.hero).length;
+          return ds.length >= 2 && ds.length === own && ds.every((d) => d.grade && d.grade.grade);
+        };
+        return kept.find(ok) ?? null;
+      });
+    let n = null;
+    const t0 = Date.now();
+    while (n === null && Date.now() - t0 < 60000) {
+      const s = await app.state(page);
+      if (s.phase === 'hero') {
+        await page.waitForTimeout(GUARD_MS);
+        await page.click('#act-passive');
+        await page.waitForFunction((b) => window.pokerApp.controller.decisions.length > b || window.pokerApp.controller.phase !== 'hero', s.decisions, { timeout: 4000 }).catch(() => {});
+      } else if (s.phase === 'handOver') {
+        n = await pick();
+        const deal = n === null ? await page.$('#deal-next:not([disabled])') : null;
+        if (deal && (await deal.isVisible())) await deal.click().catch(() => {});
+        else if (n === null) await page.waitForTimeout(80);
+      } else await page.waitForTimeout(60);
+    }
+    check(n !== null, 'no hand with two own actions within 60 s');
+    // as after a turn the server played at a shared table (or a reload mid-hand): the first own action has no decision
+    const rest = await page.evaluate((num) => {
+      const c = window.pokerApp.controller;
+      const i = c.decisions.findIndex((d) => d.handNumber === num);
+      window.__cut = { i, d: c.decisions.splice(i, 1)[0] };
+      return c.decisions.filter((d) => d.handNumber === num).map((d) => ({ street: d.street, grade: d.grade.grade, text: d.grade.text }));
+    }, n);
+    try {
+      await freshTab(page, 'review', { hand: n });
+      await page.waitForSelector(`#overlay .ov-rv-hand[data-hand="${n}"] .ov-tl`, { timeout: 5000 });
+      const rows = await page.evaluate((num) => {
+        const out = [];
+        let street = 'preflop';
+        for (const li of document.querySelector(`#overlay .ov-rv-hand[data-hand="${num}"] .ov-tl`).children) {
+          if (li.classList.contains('ov-tl-street')) street = li.querySelector('.ov-tl-sname').textContent.toLowerCase();
+          if (!li.classList.contains('is-hero')) continue;
+          const b = li.querySelector('.ov-tl-dec');
+          out.push({ street, text: b ? (b.querySelector('.ov-tl-gtext') || {}).textContent || '' : null });
+        }
+        return out;
+      }, n);
+      check(rows.length === rest.length + 1, `${rows.length} own rows in the timeline, ${rest.length} decisions left`);
+      check(rows[0].text === null, `the action without a decision shows a grade: '${rows[0].text}'`);
+      rest.forEach((d, k) => check(rows[k + 1].street === d.street && rows[k + 1].text === d.text, `own action ${k + 2} (${rows[k + 1].street}) shows '${rows[k + 1].text}', its decision (${d.street}) says '${d.text}'`));
+      // the table replay: the grade strip at each of the hero's frames
+      await page.evaluate((num) => {
+        window.pokerApp.overlay.open(false); // or Esc below would close the overlay first
+        window.pokerApp.replay.open(num);
+      }, n);
+      await page.waitForSelector('#stage .replay-banner', { state: 'visible', timeout: 3000 });
+      const strip = await page.evaluate(() => {
+        const scrub = document.querySelector('input.replay-scrub');
+        const out = [];
+        window.pokerApp.replay.frames().forEach((f, i) => {
+          if (f.heroAct < 0) return;
+          scrub.value = String(i);
+          scrub.dispatchEvent(new Event('input', { bubbles: true }));
+          out.push({ heroAct: f.heroAct, street: f.street, grade: document.querySelector('.replay-grade').textContent.trim() });
+        });
+        return out;
+      });
+      const LABEL = { best: 'Best', 'in-mix': 'Good', fine: 'Fine', inaccuracy: 'Inaccuracy', mistake: 'Mistake', blunder: 'Blunder' };
+      check(strip.length === rest.length + 1, `${strip.length} hero frames in the replay`);
+      check(strip[0].grade === '', `the replay shows '${strip[0].grade}' at the action without a decision`);
+      rest.forEach((d, k) => check(strip[k + 1].street === d.street && strip[k + 1].grade.startsWith(LABEL[d.grade]), `replay, own action ${k + 2} (${strip[k + 1].street}): '${strip[k + 1].grade}' for a ${d.street} decision graded ${d.grade}`));
+      await page.keyboard.press('Escape');
+      await page.waitForSelector('#stage .replay-banner', { state: 'detached', timeout: 3000 });
+    } finally {
+      await page.evaluate(() => {
+        const a = window.pokerApp;
+        if (a.replay.isOpen()) a.replay.close();
+        a.controller.decisions.splice(window.__cut.i, 0, window.__cut.d);
+        a.overlay.open(false);
+        a.setSettings({ autoDeal: true });
+      });
+    }
+    return `hand #${n}: ${rest.length + 1} own actions, ${rest.length} decisions, each on its own action`;
   });
 
   await step(page, 'settings drawer changes and persists a setting', async () => {
@@ -413,26 +519,64 @@ try {
     return `no late sheet (take-back, New game); watching ran at ${during.now}, rematch at ${after.now}`;
   });
 
-  await step(page, 'hands no longer kept: plain text in Costliest decisions, a note in the Review', async () => {
+  await step(page, 'hands no longer kept: plain text in Costliest decisions, a note in the Review; the hand being played is a link', async () => {
     await app.start(page, { mode: 'cash', size: 6, preset: 'mixed', seed: 'kept1', assist: 'clean', stacks: 'rebuy' }, { speed: 'instant' });
+    const readRows = () => page.evaluate(() => [...document.querySelectorAll('#overlay .ov-worst li')].map((li) => ({ text: li.firstElementChild.textContent, link: li.firstElementChild.tagName === 'BUTTON' })));
+    const numOf = (r) => Number((r.text.match(/#(\d+)/) || [])[1]);
     // jam the first decision of three hands (a blunder with most hands), then drop the first two hands from the
     // history, as the 500-hand limit does in a long session
+    let live = null;
     for (let h = 0; h < 3; h++) {
       check(await app.waitHero(page), 'no hero turn');
       const before = (await app.state(page)).hands;
-      await page.evaluate(() => window.pokerApp.controller.act({ type: 'allin' }));
+      // the game is held right after the jam: the hand is in play and not in the history yet
+      const mid = await page.evaluate(() => {
+        const c = window.pokerApp.controller;
+        const d = c.act({ type: 'allin' });
+        c.setPaused(true);
+        return { hand: d.handNumber, bad: !!(d.grade && ['inaccuracy', 'mistake', 'blunder'].includes(d.grade.grade)), over: c.session.isHandOver(), kept: c.session.history.map((r) => r.number) };
+      });
+      if (live === null && mid.bad && !mid.over) {
+        // a costly decision of the hand being played: a link to its live log, never 'no longer kept'
+        await freshTab(page, 'session');
+        await page.waitForSelector('#overlay .ov-worst li', { timeout: 5000 });
+        const row = (await readRows()).find((r) => numOf(r) === mid.hand);
+        check(row && row.link && row.text === `Hand #${mid.hand}`, `the hand being played (#${mid.hand}, kept: ${mid.kept}) reads ${JSON.stringify(row)}`);
+        await page.click(`#overlay .ov-worst li button.ov-link:text-is("Hand #${mid.hand}")`);
+        await page.waitForSelector('#overlay .ov-rv-live', { timeout: 5000 });
+        const head = await page.evaluate(() => document.querySelector('#overlay .ov-rv-live .ov-h').textContent);
+        check(head.includes(`#${mid.hand}`), `the link opened the live log of '${head}'`);
+        check((await page.locator('#overlay .ov-rv-gone').count()) === 0, 'the Review calls the hand being played no longer kept');
+        await page.evaluate(() => window.pokerApp.overlay.open(false));
+        live = mid.hand;
+      }
+      await page.evaluate(() => window.pokerApp.controller.setPaused(false));
       await page.waitForFunction((b) => window.pokerApp.controller.session.handsPlayed > b, before, { timeout: 15000 });
     }
-    const info = await page.evaluate(() => {
+    check(live !== null, 'no costly decision in a hand still being played');
+    // the game now waits for the hero: no new turn moves the open overlay to the Spot tab during the reads below
+    check(await app.waitHero(page), 'no hero turn after the three hands');
+    // a hole first (the middle hand: at a shared table its end can get lost with the connection), then the oldest
+    const hole = await page.evaluate(() => {
       const c = window.pokerApp.controller;
       const bad = c.decisions.filter((d) => d.grade && ['inaccuracy', 'mistake', 'blunder'].includes(d.grade.grade)).map((d) => d.handNumber);
-      const gone = c.session.history.splice(0, 2).map((r) => r.number);
-      return { bad, gone, kept: c.session.history.map((r) => r.number) };
+      const n = c.session.history.splice(1, 1)[0].number;
+      return { n, bad: bad.includes(n) };
     });
-    check(info.bad.some((n) => info.gone.includes(n)), `no costly decision in the dropped hands: ${JSON.stringify(info)}`);
-    await page.evaluate(() => window.pokerApp.overlay.setTab('session', { open: true }));
+    await freshTab(page, 'session');
     await page.waitForSelector('#overlay .ov-worst li', { timeout: 5000 });
-    const rows = await page.evaluate(() => [...document.querySelectorAll('#overlay .ov-worst li')].map((li) => ({ text: li.firstElementChild.textContent, link: li.firstElementChild.tagName === 'BUTTON' })));
+    const holeRow = (await readRows()).find((r) => numOf(r) === hole.n);
+    if (hole.bad) check(holeRow && !holeRow.link && /not recorded/.test(holeRow.text) && !/no longer kept/.test(holeRow.text), `hand #${hole.n} is a hole in the history but reads ${JSON.stringify(holeRow)}`);
+    const info = await page.evaluate((holeN) => {
+      const c = window.pokerApp.controller;
+      const bad = c.decisions.filter((d) => d.grade && ['inaccuracy', 'mistake', 'blunder'].includes(d.grade.grade)).map((d) => d.handNumber);
+      const gone = [...c.session.history.splice(0, 1).map((r) => r.number), holeN];
+      return { bad, gone, kept: c.session.history.map((r) => r.number) };
+    }, hole.n);
+    check(info.bad.some((n) => info.gone.includes(n)), `no costly decision in the dropped hands: ${JSON.stringify(info)}`);
+    await freshTab(page, 'session');
+    await page.waitForSelector('#overlay .ov-worst li', { timeout: 5000 });
+    const rows = await readRows();
     for (const r of rows) {
       const n = Number((r.text.match(/#(\d+)/) || [])[1]);
       if (info.gone.includes(n)) check(!r.link && /no longer kept/.test(r.text), `hand #${n} is gone but still a link: '${r.text}'`);
@@ -446,7 +590,51 @@ try {
     check(note.includes(`Hand #${info.gone[0]} is no longer kept`) && /Showing hand #\d+, the latest/.test(note), `review note: '${note}'`);
     await cleanText(page, '#overlay', 'review of a dropped hand');
     await page.evaluate(() => window.pokerApp.overlay.open(false));
-    return `${rows.filter((r) => !r.link).length} of ${rows.length} costliest are plain text; note: '${note}'`;
+    return `${rows.filter((r) => !r.link).length} of ${rows.length} costliest are plain text; note: '${note}'; hand #${live} was a link while it was played${hole.bad ? `; hole: '${holeRow.text}'` : ''}`;
+  });
+
+  await step(page, 'Exam: the Session tab counts a decision only once its hand is over', async () => {
+    await app.start(page, { mode: 'cash', size: 6, preset: 'mixed', seed: 'exam1', assist: 'exam', stacks: 'rebuy' }, { speed: 'instant', autoDeal: false });
+    check((await page.evaluate(() => window.pokerApp.getSettings().coachTiming)) === 'afterHand', 'the Exam preset should set the coach timing to After the hand');
+    try {
+      check(await app.waitHero(page), 'no hero turn');
+      // the hero jams and the game is held before anyone answers: one graded decision, in a hand still being played
+      const mid = await page.evaluate(() => {
+        const c = window.pokerApp.controller;
+        const d = c.act({ type: 'allin' });
+        c.setPaused(true);
+        return { graded: !!(d && d.grade && d.grade.grade), over: c.session.isHandOver(), hand: c.session.hand.number };
+      });
+      check(mid.graded && !mid.over, `expected a graded decision in a hand still being played: ${JSON.stringify(mid)}`);
+      const read = () =>
+        page.evaluate(() => {
+          const p = document.querySelector('#ov-panel-session');
+          const tile = (k) => (p.querySelector(`.ov-practice .ov-tile[data-tile="${k}"] .ov-tile-v`) || {}).textContent || '';
+          return { graded: tile('graded').trim(), accuracy: tile('acc').trim(), legend: p.querySelectorAll('.ov-grade-legend li').length, worst: p.querySelectorAll('.ov-worst li').length, leaks: p.querySelectorAll('.ov-leaks').length, held: (p.querySelector('.ov-held') || {}).textContent || '' };
+        });
+      await freshTab(page, 'session');
+      await page.waitForSelector('#ov-panel-session .ov-practice .ov-tile', { timeout: 5000 });
+      const during = await read();
+      check(during.graded === '0' && during.legend === 0 && during.worst === 0 && during.leaks === 0, `the Session tab shows the hand being played: ${JSON.stringify(during)}`);
+      check(/when the hand is over/.test(during.held), `no word that this hand's decisions come later: '${during.held}'`);
+      await cleanText(page, '#overlay', 'Exam, hand in play');
+      // the hand ends: now its decision counts
+      await page.evaluate(() => window.pokerApp.controller.setPaused(false));
+      await page.waitForFunction(() => window.pokerApp.controller.phase === 'handOver', null, { timeout: 15000 });
+      await freshTab(page, 'session');
+      await page.waitForSelector('#ov-panel-session .ov-practice .ov-tile', { timeout: 5000 });
+      const after = await read();
+      check(after.graded === '1' && after.legend === 1 && !after.held, `after the hand the decision should count: ${JSON.stringify(after)}`);
+      return `during the hand: ${during.graded} graded, '${during.held}'; after it: ${after.graded} graded`;
+    } finally {
+      // the later steps deal by themselves again, whatever happened here
+      await page.evaluate(() => {
+        const a = window.pokerApp;
+        if (a.controller.paused) a.controller.setPaused(false);
+        a.overlay.open(false);
+        a.setSettings({ autoDeal: true });
+      });
+    }
   });
 
   await step(page, '20 push/fold drill decisions', async () => {

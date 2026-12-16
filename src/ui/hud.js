@@ -13,8 +13,8 @@
 //
 // Shared widgets (overlay.js, review.js, drill.js): icon, miniCard(s), mixBar, gradeChip, ciBar, tierChip, evText,
 // actionLabel. Pure helpers (no DOM, unit-tested in tests/overlay-logic.test.js): sortActions, actionKind,
-// styleRead, readTag, exploitTips, heroTargets, hudNumbers, glanceParts, evBBOf, num, gradesShowNow, heldFeedback,
-// lossIsExact, lossOf, hintsLocked.
+// styleRead, readTag, exploitTips, heroTargets, hudNumbers, glanceParts, evBBOf, num, gradesShowNow, heldHand,
+// shownDecisions, heldFeedback, lossIsExact, lossOf, hintsLocked.
 // Everything renders defensively: any advice / tracker field may be missing; nothing ever prints NaN/undefined/null.
 
 import { el } from './dom.js';
@@ -237,6 +237,35 @@ const GRADE_RANK = ['best', 'in-mix', 'fine', 'inaccuracy', 'mistake', 'blunder'
  */
 export function gradesShowNow(settings = {}) {
   return !['afterHand', 'off'].includes(settings.coachTiming);
+}
+
+/**
+ * The hand whose grades are still held back, or null (pure). Under 'After the hand' and 'Off' (the Exam preset's
+ * promise: feedback after the hand only) nothing may show the grade of a decision before its hand is over, and over
+ * means the table has shown it (controller.settled, when the held toast comes too). Nothing is held under Live and
+ * 'After I act', without a hand, or once the game itself is over (a shared table the host ended in the middle of a
+ * hand: that hand is cancelled, there is nothing left to decide).
+ */
+export function heldHand(controller, settings = {}) {
+  if (gradesShowNow(settings || {})) return null;
+  const s = controller && controller.session;
+  const h = s && s.hand;
+  if (!h) return null;
+  const finished = typeof s.isHandOver === 'function' ? s.isHandOver() : !!h.finished;
+  const over = finished ? controller.settled !== false : !!s.over;
+  return over ? null : h.number;
+}
+
+/**
+ * The decisions whose grades may show now: all of them, minus those of the hand still held back (heldHand). The
+ * Session tab's totals, costliest list and leak finder count these, so they cannot give away the grade of a decision
+ * of the hand being played. (The results sheet needs no filter: it opens only once the game is over, when nothing is
+ * held.) Pure; returns the controller's own list when nothing is held.
+ */
+export function shownDecisions(controller, settings = {}) {
+  const all = (controller && controller.decisions) || [];
+  const held = heldHand(controller, settings);
+  return held === null ? all : all.filter((d) => !d || d.handNumber !== held);
 }
 
 /**

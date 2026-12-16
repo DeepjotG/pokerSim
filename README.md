@@ -83,7 +83,7 @@ Every bot card shows its style, a summary, **how to beat it**, and its target VP
 | **Spot** | The coach's mix and best action, EV of each action (with a range), the reasons, and key numbers: equity ± error vs ranges and vs random, pot odds, EV(call), EV(bet), SPR, MDF, outs, implied odds. Each number has a one-line "how it's computed". Balanced or Exploit lens. |
 | **Ranges** | 13×13 grids of each opponent's estimated range and of your own perceived range. Actual hands are ringed after the hand. |
 | **Players** | Each opponent's stats with sample size and 95% intervals, a style read, exploit tips and notes. |
-| **Review** | Street-by-street timeline of each hand: your grades, the coach's mix, EV lost, and hindsight equity vs the real cards. Replay on the table, retry from any decision, copy the hand history, star hands. |
+| **Review** | Street-by-street timeline of each hand: your grades, the coach's mix, EV lost, and hindsight equity vs the real cards. Replay on the table (not at a shared table), copy the hand history, star hands. The hand just played can be retried from any of its decisions until the next deal, if take-backs are on (they are off in Exam, a standard Sit & Go and at a shared table). |
 | **Session** | Net and bb/100 ± CI, all-in-EV ("luck") line, accuracy, EV lost per 100, costliest decisions, a **leak finder** by spot type and position. |
 | **SNG** | Blind levels, payouts and ICM equity (Sit & Go only). |
 

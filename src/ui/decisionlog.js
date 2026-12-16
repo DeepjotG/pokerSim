@@ -5,8 +5,36 @@
 //   hands still in the hand history  the source and the action mix (Review tab, replay)
 //   hands the history dropped        the source only (the "exact" mark on the grade chip)
 // An old decision then weighs about 0.3 KB instead of 10 to 19 KB.
+//
+// Each decision also says which of the player's own actions in its hand it is (decision.heroAct, from 0), so the
+// Review and the replay can put every grade on the action it belongs to (ownActionNumber, decisionForAction).
 
 export const FULL_HANDS = 30;
+
+/**
+ * Which of a seat's own actions in the hand comes next, counted from 0: the number of its action events so far.
+ * Not every own action has a stored decision: at a shared table the server plays a turn when the clock runs out or the
+ * player is away, and a page reloaded in the middle of a hand has lost the decisions made before. Pairing the k-th
+ * action with the k-th stored decision then puts grades on the wrong actions, so a decision keeps this number.
+ * `events` must be the full list of the turn's view (engine viewFor().events), never a list the client keeps itself:
+ * at a shared table that one starts empty after a reload or a reconnect.
+ */
+export function ownActionNumber(events, seat) {
+  let n = 0;
+  for (const e of Array.isArray(events) ? events : []) if (e && e.type === 'action' && e.player === seat) n++;
+  return n;
+}
+
+/**
+ * The decision stored for the k-th own action of a hand (k from 0; `decisions`: those of that hand), or null when
+ * that action has none. The latest wins when an action was answered twice (the first answer was lost with the
+ * connection and the turn came again).
+ */
+export function decisionForAction(decisions, k) {
+  const list = Array.isArray(decisions) ? decisions : [];
+  for (let i = list.length - 1; i >= 0; i--) if (list[i] && list[i].heroAct === k) return list[i];
+  return null;
+}
 
 const slim = (a) => ({ source: a.source, actions: a.actions, trimmed: true });
 const bare = (a) => ({ source: a.source, trimmed: true });

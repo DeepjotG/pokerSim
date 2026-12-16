@@ -182,6 +182,7 @@ async function desktop(theme) {
   await page.waitForTimeout(600); // hindsight equities (idle time)
   await audit(page, `${W} review-selected`);
   await shot(page, `${W}-review-hand`);
+  if (theme === 'dark') await reviewDetails(page, W); // read from the stored decisions: the same in both themes
   // session chart
   await clickTab(page, 'session');
   await page.waitForTimeout(200);
@@ -277,6 +278,81 @@ async function desktop(theme) {
   // drill
   await drillFlow(page, W, false);
   await ctx.close();
+}
+
+/**
+ * Review details checked against the stored decisions: the EV line's 'best in the mix' is the best play the coach
+ * makes (not a 0% alternative with a higher estimate), and in the live log every grade sits on its own action, also
+ * when an earlier own action of the hand has no stored decision (a shared table: a turn the server played).
+ */
+async function reviewDetails(page, W) {
+  await page.evaluate(() => window.harness.setSettings({ followTurn: false })); // stay on the Review tab at the hero's turns
+  // a kept decision where an action the coach never makes has the highest estimate
+  const GAP = () => {
+    const c = window.harness.controller;
+    const kept = new Set(c.session.history.map((r) => r.number));
+    const ev = (a, bb) => (typeof a.evBB === 'number' ? a.evBB : typeof a.ev === 'number' ? a.ev / bb : null);
+    for (const d of c.decisions) {
+      const acts = d.advice && Array.isArray(d.advice.actions) ? d.advice.actions : [];
+      const played = acts.filter((a) => a.freq > 0);
+      if (!kept.has(d.handNumber) || !played.length || played.some((a) => ev(a, d.bigBlind) === null)) continue;
+      const all = Math.max(...acts.map((a) => ev(a, d.bigBlind)).filter((x) => x !== null));
+      const bar = Math.max(...played.map((a) => ev(a, d.bigBlind)));
+      if (all - bar >= 0.05) return { hand: d.handNumber, own: c.decisions.filter((x) => x.handNumber === d.handNumber).indexOf(d), all, bar };
+    }
+    return null;
+  };
+  expect(await playUntil(page, GAP), W, 'a decision where a 0% alternative has the highest EV estimate');
+  const gap = await page.evaluate(GAP);
+  if (gap) {
+    await page.evaluate((n) => window.harness.overlay.setTab('review', { hand: n }), gap.hand);
+    await page.waitForSelector(`#overlay .ov-rv-hand[data-hand="${gap.hand}"] .ov-tl-ev`, { timeout: 5000 }).catch(() => {});
+    const line = await page.evaluate(({ hand, own }) => {
+      const row = document.querySelectorAll(`#overlay .ov-rv-hand[data-hand="${hand}"] .ov-tl-row.is-hero`)[own];
+      const p = row && row.querySelector('.ov-tl-ev');
+      return p ? p.textContent : '';
+    }, gap);
+    const m = /best in the mix ([+−])([\d.]+) bb/.exec(line);
+    const shown = m ? (m[1] === '−' ? -1 : 1) * Number(m[2]) : null;
+    expect(shown !== null && Math.abs(shown - gap.bar) < 0.006, W, `Review EV line: 'best in the mix' is the best play the coach makes (${gap.bar.toFixed(2)} bb, not the 0% alternative's ${gap.all.toFixed(2)}): '${line}'`);
+  }
+  // the live log, at the hero's third turn of a hand, with the first decision of that hand taken out
+  await page.evaluate(() => window.harness.overlay.setTab('review'));
+  const THIRD = () => {
+    const c = window.harness.controller;
+    const s = c.session;
+    if (!s || s.over || !s.hand || !s.isHumanTurn() || !c.tableState().legal) return false;
+    return s.hand.events.filter((e) => e.type === 'action' && e.player === s.hero).length >= 2;
+  };
+  const t0 = Date.now();
+  let third = false;
+  while (!(third = await page.evaluate(THIRD)) && Date.now() - t0 < 40000) {
+    await page.evaluate(() => {
+      const s = window.harness.controller.session;
+      if (s && !s.over && s.isHumanTurn()) window.harness.act(s.game.legalActions().toCall > 0 ? 'call' : 'check');
+    });
+    await page.waitForTimeout(60);
+  }
+  expect(third, W, 'reached the hero\'s third turn of one hand');
+  if (third) {
+    const rest = await page.evaluate(() => {
+      const c = window.harness.controller;
+      const n = c.session.hand.number;
+      const i = c.decisions.findIndex((d) => d.handNumber === n);
+      window.__cut = { i, d: c.decisions.splice(i, 1)[0] };
+      document.querySelector('#ov-panel-review').replaceChildren(); // nothing stale: the panel is drawn anew
+      window.harness.overlay.refresh();
+      return c.decisions.filter((d) => d.handNumber === n).map((d) => (d.grade ? d.grade.grade : null));
+    });
+    await page.waitForSelector('#overlay .ov-rv-live .ov-tl-row.is-hero', { timeout: 5000 }).catch(() => {});
+    const chips = await page.$$eval('#overlay .ov-rv-live .ov-tl-row.is-hero', (rows) => rows.map((r) => (r.querySelector('.ov-grade') || { dataset: {} }).dataset.grade || null));
+    expect(chips.length === rest.length + 1 && chips[0] === null && rest.every((g, k) => chips[k + 1] === g), W, `Review live log: after an own action without a decision, each grade stays on its own action (chips ${JSON.stringify(chips)}, decisions ${JSON.stringify(rest)})`);
+    await page.evaluate(() => {
+      window.harness.controller.decisions.splice(window.__cut.i, 0, window.__cut.d);
+      window.harness.overlay.refresh();
+    });
+  }
+  await page.evaluate(() => window.harness.setSettings({ followTurn: true }));
 }
 
 async function drillFlow(page, W, phone) {

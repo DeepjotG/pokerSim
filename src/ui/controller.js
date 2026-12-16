@@ -32,7 +32,7 @@ import { RNG, randomSeed } from '../core/rng.js';
 import { buildTableState, timelineFor } from '../game/tablestate.js';
 import { createBot, advise, gradeDecision } from './bridge.js';
 import { fmtAmt } from './format.js';
-import { trimAdvice, trimCursor } from './decisionlog.js';
+import { trimAdvice, trimCursor, ownActionNumber } from './decisionlog.js';
 
 /**
  * Base delay (ms) between bot actions per speed setting; street/runout animations scale with it.
@@ -390,6 +390,7 @@ export class Controller {
       index: this.decisions.length,
       hint: this._hintPending, // the hero asked for a hint before acting
       handNumber: view.handNumber,
+      heroAct: ownActionNumber(view.events, view.seat), // which of the hero's own actions in this hand (from 0)
       handId: view.handId,
       street: view.street,
       position: view.position,

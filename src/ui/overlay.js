@@ -29,7 +29,7 @@ import { fmtNum, fmtAmt, fmtSignedAmt, fmtPct, actionText, TIER_LABELS, SOURCE_T
 import { avatarEl } from './avatar.js';
 import { lineChart } from './charts.js';
 import * as store from './store.js';
-import { icon, miniCards, mixBar, gradeChip, ciBar, tierChip, actionLabel, actionKind, evText, evBBOf, num, sortActions, styleRead, exploitTips, heroTargets, hintsLocked as hintsLockedFor, lossOf } from './hud.js';
+import { icon, miniCards, mixBar, gradeChip, ciBar, tierChip, actionLabel, actionKind, evText, evBBOf, num, sortActions, styleRead, exploitTips, heroTargets, hintsLocked as hintsLockedFor, lossOf, shownDecisions } from './hud.js';
 import { rangeGrid, rangeStats, rangeSummary, classOf } from './heatmap.js';
 import { createReview } from './review.js';
 import { shownState } from './shown.js';
@@ -261,6 +261,23 @@ export function practiceStats(decisions, hands) {
     lost += lossOf(d.grade) || 0; // plays inside the coach's mix lose nothing
   }
   return { graded: graded.length, good, accuracy: graded.length ? good / graded.length : null, lostBB: lost, lostPer100: hands > 0 ? (lost / hands) * 100 : null, counts };
+}
+
+/**
+ * Where the hand of a decision stands for the Session tab's links to the Review (pure):
+ *   'kept'     in the hand history: the Review shows it
+ *   'live'     the hand being played, not in the history yet (it enters when it ends): the Review shows its live log
+ *   'dropped'  older than the oldest kept hand: only the latest hands are kept
+ *   'missing'  neither: a hole in the history (a shared table: the connection was lost and the end of the hand never
+ *              came). The Review cannot show such a hand, so it gets no link.
+ * history: the session's kept records, oldest first; liveNumber: the hand on the table while the Review shows its live
+ * log (until it is over and the table has shown it), else null.
+ */
+export function handPlace(handNumber, history, liveNumber = null) {
+  const hist = Array.isArray(history) ? history : [];
+  if (hist.some((r) => r && r.number === handNumber)) return 'kept';
+  if (liveNumber !== null && handNumber === liveNumber) return 'live';
+  return hist.length > 0 && hist[0] && handNumber < hist[0].number ? 'dropped' : 'missing';
 }
 
 /** Approximate profit of `hero` from each opponent: each pot's result split by who paid / who collected (pure). */
@@ -1784,6 +1801,14 @@ export function mountOverlay({ root, controller, getSettings, setSettings, actio
     return sec;
   }
 
+  /** 'Hand #N' in the costliest list: a link where the Review can show that hand, else plain text that says why not. */
+  function handRef(n, place) {
+    const label = `Hand #${n}`;
+    if (place === 'kept' || place === 'live') return el('button.ov-link', { type: 'button', onclick: () => setTab('review', { hand: n }) }, label);
+    if (place === 'dropped') return el('span.ov-worst-gone', { title: 'Only the most recent hands are kept for review.' }, `${label} (no longer kept)`);
+    return el('span.ov-worst-gone', { title: 'The connection was lost before this hand ended, so it was not recorded.' }, `${label} (not recorded)`);
+  }
+
   function renderSession(panel) {
     clear(panel);
     const s = S();
@@ -1814,8 +1839,10 @@ export function mountOverlay({ root, controller, getSettings, setSettings, actio
         ]),
       ),
     );
-    // practice
-    const ps = practiceStats(C.decisions, hands);
+    // practice: under 'After the hand' / 'Off' the hand being played stays out until it is over (hud.js heldHand), or
+    // the totals, the costliest list and the leak finder would give away the grades the Spot tab holds back
+    const decisions = shownDecisions(C, settings());
+    const ps = practiceStats(decisions, hands);
     const pr = section(
       'Practice',
       'ov-practice',
@@ -1826,6 +1853,7 @@ export function mountOverlay({ root, controller, getSettings, setSettings, actio
         ['help', 'Hints · take-backs', `${(C.practice && C.practice.hints) || 0} · ${(C.practice && C.practice.takebacks) || 0}`, 'help used', '', 'Hints asked for (G) and decisions taken back (Z). Both are counted, never hidden.'],
       ]),
     );
+    if (decisions.length < C.decisions.length) pr.append(el('p.ov-muted.ov-held', {}, 'This hand’s decisions are counted when the hand is over (coach timing).'));
     if (ps.graded) {
       const bar = el('div.ov-gradebar', { role: 'img', 'aria-label': `Grades: ${GRADE_ORDER.filter((g) => ps.counts[g]).map((g) => `${ps.counts[g]} ${g}`).join(', ')}` });
       const lg = el('ul.ov-grade-legend');
@@ -1838,10 +1866,11 @@ export function mountOverlay({ root, controller, getSettings, setSettings, actio
         lg.append(el('li', {}, gradeChip(g, { compact: true }), el('b', {}, String(n))));
       }
       pr.append(bar, lg);
-      const worst = C.decisions.filter((d) => d.grade && BAD.has(d.grade.grade)).sort((a, b) => (num(b.grade.evLossBB) ?? 0) - (num(a.grade.evLossBB) ?? 0)).slice(0, 3);
+      const worst = decisions.filter((d) => d.grade && BAD.has(d.grade.grade)).sort((a, b) => (num(b.grade.evLossBB) ?? 0) - (num(a.grade.evLossBB) ?? 0)).slice(0, 3);
       if (worst.length) {
-        // only hands still in the hand history can be opened in the Review
-        const kept = new Set(((C.session && C.session.history) || []).map((r) => r.number));
+        // a link where the Review can show the hand: a kept one, or the one being played (handPlace)
+        const hist = s.history || [];
+        const liveHand = s.hand && !handOverNow() ? s.hand.number : null;
         pr.append(
           el('h4.ov-h4', {}, 'Costliest decisions'),
           el(
@@ -1851,9 +1880,7 @@ export function mountOverlay({ root, controller, getSettings, setSettings, actio
               el(
                 'li',
                 {},
-                kept.has(d.handNumber)
-                  ? el('button.ov-link', { type: 'button', onclick: () => setTab('review', { hand: d.handNumber }) }, `Hand #${d.handNumber}`)
-                  : el('span.ov-worst-gone', { title: 'Only the most recent hands are kept for review.' }, `Hand #${d.handNumber} (no longer kept)`),
+                handRef(d.handNumber, handPlace(d.handNumber, hist, liveHand)),
                 el('span.ov-muted', {}, ` ${d.street} · `),
                 el('span', {}, chosenText(d, null)),
                 gradeChip(d.grade, { exact: !!(d.advice && d.advice.source === 'NASH_HU') }),
@@ -1864,7 +1891,7 @@ export function mountOverlay({ root, controller, getSettings, setSettings, actio
       }
     }
     panel.append(pr);
-    const leaks = leakSection(C.decisions);
+    const leaks = leakSection(decisions);
     if (leaks) panel.append(leaks);
     // chart
     const chartSec = section('Cumulative result', 'ov-chartsec');

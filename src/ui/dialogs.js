@@ -12,7 +12,7 @@
 
 import { el } from './dom.js';
 import { fmtNum, fmtSignedAmt, gradeInfo, TIER_LABELS } from './format.js';
-import { lossOf } from './hud.js';
+import { lossOf, lossIsExact } from './hud.js';
 import { cheatSheet } from './keys.js';
 import { PRESET_OPTIONS, DEFAULT_PRESETS, PRESET_CONTEXTS, presetLabel } from './controls.js';
 import { payoutsFor } from '../game/session.js';
@@ -645,14 +645,14 @@ export function handCounts(s) {
   return out;
 }
 
-/** The biggest estimated EV losses, then the hero's biggest all-in pots. */
+/** The biggest EV losses (estimated, or exact against the heads-up Nash solution), then the hero's biggest all-in pots. */
 export function keyHands(c, max = 5) {
   const out = [];
   const ds = ((c && c.decisions) || []).filter((d) => d.grade && ['inaccuracy', 'mistake', 'blunder'].includes(d.grade.grade) && Number.isFinite(d.grade.evLossBB));
   ds.sort((a, b) => b.grade.evLossBB - a.grade.evLossBB);
   for (const d of ds.slice(0, 3)) {
     const g = gradeInfo(d.grade.grade);
-    out.push({ hand: d.handNumber, text: `Hand #${d.handNumber} · ${d.street}: ${g.label.toLowerCase()} (${d.chosen.type}), −${fmtNum(d.grade.evLossBB, 1)} bb est.` });
+    out.push({ hand: d.handNumber, text: `Hand #${d.handNumber} · ${d.street}: ${g.label.toLowerCase()} (${d.chosen.type}), −${fmtNum(d.grade.evLossBB, 1)} bb ${lossIsExact(d) ? 'exact' : 'est.'}` });
   }
   const s = c && c.session;
   if (s && s.hero >= 0) {

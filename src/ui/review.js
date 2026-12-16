@@ -13,13 +13,14 @@
 // - History: the last 100 hands with filters All / Mistakes (sorted by EV lost) / Big pots / Showdowns / Starred.
 // render() is called lazily by the overlay when the tab is visible and dirty; liveUpdate() patches only the live log.
 // Pure helpers (exported for tests): heroActionIndexes, liveOppsAt, boardAt, potTotalBB, worstGrade, hindsightVerdict,
-// matchAdviceAction, filterHands.
+// matchAdviceAction, filterHands, startsAtDeal, bestPlayed, evLine, lossWord.
 
 import { el, clear } from './dom.js';
 import { fmtNum, fmtAmt, fmtSignedAmt, fmtPct, actionText } from './format.js';
 import { avatarEl } from './avatar.js';
 import * as store from './store.js';
-import { icon, miniCards, mixBar, gradeChip, actionLabel, actionKind, evBBOf, num, sortActions, lossOf } from './hud.js';
+import { icon, miniCards, mixBar, gradeChip, actionLabel, actionKind, evBBOf, num, sortActions, lossOf, lossIsExact } from './hud.js';
+import { decisionForAction } from './decisionlog.js';
 import { formatHand } from '../game/handhistory.js';
 import { calcEquity } from '../core/equity.js';
 import { describeScore } from '../core/evaluator.js';
@@ -167,6 +168,66 @@ export function matchAdviceAction(actions, chosen) {
   if (!cands.length) return null;
   if (amt === null) return cands[0];
   return cands.reduce((b, a) => (Math.abs(a.to - amt) < Math.abs(b.to - amt) ? a : b), cands[0]);
+}
+
+/**
+ * The action a decision is graded against, as the advisor picks it (advisor.js pickBestEV): the highest EV among the
+ * actions the strategy plays (frequency above 0). A 0% alternative (another size, an all-in the strategy never makes)
+ * is priced against a guessed reply, so it is never the bar, even when its estimate is higher; and when a played
+ * action has no EV the bar is the most frequent action. Worked out from the actions alone, because the advice of an
+ * older decision is trimmed to its source and actions (decisionlog.js). Pure; null without actions.
+ */
+export function bestPlayed(actions, bb) {
+  const acts = (Array.isArray(actions) ? actions : []).filter((a) => a && typeof a === 'object');
+  if (!acts.length) return null;
+  const freq = (a) => num(a.freq) ?? 0;
+  const top = acts.reduce((b, a) => (freq(a) > freq(b) ? a : b), acts[0]);
+  if (acts.some((a) => freq(a) > 0 && evBBOf(a, bb) === null)) return top;
+  const played = acts.filter((a) => freq(a) > 0);
+  const priced = played.length ? played : acts.filter((a) => evBBOf(a, bb) !== null);
+  if (!priced.length) return top;
+  return priced.reduce((b, a) => {
+    const x = evBBOf(a, bb);
+    const y = evBBOf(b, bb);
+    return x > y + 1e-9 || (Math.abs(x - y) <= 1e-9 && freq(a) > freq(b)) ? a : b;
+  }, priced[0]);
+}
+
+/**
+ * The figures of a decision's EV line in the Review, in big blinds (pure): { mine, best, diff }, null when unknown.
+ *   mine  the coach's EV of what the hero did (that action, or the nearest listed size)
+ *   best  the EV the grade measured against (bestPlayed), so the line agrees with the grade chip next to it
+ *   diff  what the decision gave up, zero or negative: the grade's own EV loss, or mine - best when not graded (an
+ *         action outside the mix that is priced above the bar gave up nothing, as in the grading)
+ */
+export function evLine(d, bb) {
+  const adv = d && d.advice;
+  const acts = adv && Array.isArray(adv.actions) ? adv.actions.filter((a) => a && typeof a === 'object') : [];
+  if (!acts.length) return { mine: null, best: null, diff: null };
+  const mineAct = matchAdviceAction(acts, d.chosen);
+  const mine = mineAct ? evBBOf(mineAct, bb) : null;
+  const best = evBBOf(bestPlayed(acts, bb), bb);
+  const loss = d.grade ? num(d.grade.evLossBB) : null;
+  const diff = loss !== null ? (loss > 0 ? -loss : 0) : mine !== null && best !== null ? Math.min(0, mine - best) : null;
+  return { mine, best, diff };
+}
+
+/** 'exact' when every EV loss among these decisions was graded against the heads-up Nash solution, else 'est.'. Pure. */
+export function lossWord(decs) {
+  const lost = (decs || []).filter((d) => d && (lossOf(d.grade) || 0) > 0);
+  return lost.length > 0 && lost.every((d) => lossIsExact(d)) ? 'exact' : 'est.';
+}
+
+const OPENING = new Set(['rebuy', 'restack', 'post']); // what the engine puts first in every hand's events (startHand)
+
+/**
+ * Does this list of a hand's events start at the deal? A finished record's always does. The live list of a shared
+ * table does not right after a reconnect: the mirror then holds only what happened since, until the player's next
+ * turn brings the whole hand (remote.js). In such a list the hero's actions cannot be numbered, so no stored decision
+ * can be placed on them. Pure.
+ */
+export function startsAtDeal(events) {
+  return Array.isArray(events) && events.length > 0 && !!events[0] && OPENING.has(events[0].type);
 }
 
 /**
@@ -411,17 +472,13 @@ export function createReview({ controller, getSettings, actions = {}, isVisible 
     const acts = adv && Array.isArray(adv.actions) ? adv.actions.filter((a) => a && typeof a === 'object') : [];
     if (acts.length) {
       const top = sortActions(acts).reduce((b, a) => ((num(a.freq) ?? 0) > (num(b.freq) ?? 0) ? a : b), acts[0]);
-      const mine = matchAdviceAction(acts, d.chosen);
-      const evMine = mine ? evBBOf(mine, bb) : null;
-      const evs = acts.map((a) => evBBOf(a, bb)).filter((x) => x !== null);
-      const best = evs.length ? Math.max(...evs) : null;
-      const loss = d.grade ? num(d.grade.evLossBB) : null;
-      const diff = loss !== null ? -loss : evMine !== null && best !== null ? evMine - best : null;
+      // 'best' is the bar the grade used: the best play in the coach's mix, never a 0% alternative (evLine)
+      const { mine: evMine, best, diff } = evLine(d, bb);
       box.append(el('p.ov-tl-coach', {}, el('span.ov-muted', {}, 'Coach: '), el('b', {}, actionLabel(top, { bb, units: u })), num(top.freq) !== null && top.freq < 0.985 ? ` ${fmtPct(top.freq)}` : ''));
       box.append(mixBar(acts, { bb, units: u, compact: true, legend: true }));
       const evBits = [];
       if (evMine !== null) evBits.push(`your action ${evMine >= 0 ? '+' : '−'}${fmtNum(Math.abs(evMine), 2)} bb`);
-      if (best !== null) evBits.push(`best ${best >= 0 ? '+' : '−'}${fmtNum(Math.abs(best), 2)} bb`);
+      if (best !== null) evBits.push(`best in the mix ${best >= 0 ? '+' : '−'}${fmtNum(Math.abs(best), 2)} bb`);
       if (diff !== null && Math.abs(diff) >= 0.005) evBits.push(`difference −${fmtNum(Math.abs(diff), 2)} bb`);
       if (evBits.length) box.append(el('p.ov-tl-ev', {}, `EV ${evBits.join(' · ')} ${exact ? '(exact, chip EV)' : '(est.)'}`));
     } else if (adv && adv.trimmed) box.append(el('p.ov-muted', {}, 'Coach details trimmed for older hands.'));
@@ -455,10 +512,10 @@ export function createReview({ controller, getSettings, actions = {}, isVisible 
       const anteSum = antes.reduce((x, e) => x + (e.amount || 0), 0);
       list.append(el('li.ov-tl-street', {}, el('span.ov-tl-sname', {}, 'Preflop'), el('span.ov-muted', {}, [blinds.map((e) => `${e.player === hero ? 'You' : nameOf(rec, e.player)} ${e.kind === 'sb' ? 'SB' : 'BB'} ${fmtAmt(e.amount, { bb, units: u })}`).join(', '), anteSum ? `antes ${fmtAmt(anteSum, { bb, units: u })}` : ''].filter(Boolean).join(' · '))));
     }
-    const heroIdx = heroActionIndexes(rec, hero);
     const hdecs = decisionsOf(rec.number);
     const botDecs = Array.isArray(rec.decisions) ? rec.decisions : [];
     let k = 0;
+    let own = 0; // which of the hero's own actions comes next: a decision says which one it is (decisionlog.js)
     const won = hero >= 0 && rec.result && rec.result.won ? rec.result.won[hero] > 0 : false;
     rec.events.forEach((e, i) => {
       if (e.type === 'street') {
@@ -470,8 +527,8 @@ export function createReview({ controller, getSettings, actions = {}, isVisible 
       } else if (e.type === 'action') {
         const bd = botDecs[k] && botDecs[k].seat === e.player ? botDecs[k] : null;
         k++;
-        const hi = heroIdx.indexOf(i);
-        const hd = e.player === hero && hi >= 0 ? hdecs[hi] || null : null;
+        // not every own action has a decision (a shared table: a turn the server played, the turns before a reload)
+        const hd = e.player === hero ? decisionForAction(hdecs, own++) : null;
         list.append(eventRow(rec, e, { hero, bb, botDec: bd, heroDec: hd, idx: i, reveal, won }));
       }
     });
@@ -578,7 +635,7 @@ export function createReview({ controller, getSettings, actions = {}, isVisible 
     if (hdecs.length) {
       const w = worstGrade(hdecs);
       const lost = lostOf(hdecs);
-      sec.append(el('p.ov-rv-grades', {}, el('span.ov-muted', {}, `${hdecs.length} decision${hdecs.length === 1 ? '' : 's'} · `), w ? gradeChip(w, { compact: true }) : null, lost >= 0.01 ? el('span.ov-muted', {}, ` EV lost ${fmtNum(lost, 2)} bb (est.)`) : null));
+      sec.append(el('p.ov-rv-grades', {}, el('span.ov-muted', {}, `${hdecs.length} decision${hdecs.length === 1 ? '' : 's'} · `), w ? gradeChip(w, { compact: true }) : null, lost >= 0.01 ? el('span.ov-muted', {}, ` EV lost ${fmtNum(lost, 2)} bb (${lossWord(hdecs)})`) : null));
     }
     sec.append(el('h4.ov-h4', {}, reveal ? 'Who had what' : 'Players (folded hands stay hidden)'), playersList(rec, { reveal }));
     sec.append(el('h4.ov-h4', {}, 'Timeline'), timeline(rec, { reveal }));
@@ -602,23 +659,22 @@ export function createReview({ controller, getSettings, actions = {}, isVisible 
     const t = settings().coachTiming;
     const showGrades = !t || t === 'live' || t === 'afterAct';
     const decs = decisionsOf(h.number);
-    const heroIdx = [];
-    events.forEach((e, i) => {
-      if (e.type === 'action' && e.player === hero) heroIdx.push(i);
-    });
+    // a list that does not start at the deal (a shared table right after a reconnect) cannot number the hero's actions
+    const numbered = startsAtDeal(events);
+    let own = 0; // which of the hero's own actions comes next (as in the timeline of a finished hand)
     const list = el('ol.ov-tl.is-live');
     const blinds = events.filter((e) => e.type === 'post' && e.kind !== 'ante');
     const anteSum = events.filter((e) => e.type === 'post' && e.kind === 'ante').reduce((x, e) => x + (e.amount || 0), 0);
     if (blinds.length) list.append(el('li.ov-tl-street', {}, el('span.ov-tl-sname', {}, 'Preflop'), el('span.ov-muted', {}, [blinds.map((e) => `${e.player === hero ? 'You' : s.game.players[e.player].name} ${e.kind === 'sb' ? 'SB' : 'BB'} ${fmtAmt(e.amount, { bb, units: u })}`).join(', '), anteSum ? `antes ${fmtAmt(anteSum, { bb, units: u })}` : ''].filter(Boolean).join(' · '))));
-    events.forEach((e, i) => {
+    events.forEach((e) => {
       if (e.type === 'street') list.append(el('li.ov-tl-street', {}, el('span.ov-tl-sname', {}, STREET_LABEL[e.street] || e.street), miniCards(e.board, { size: 'xs' }), el('span.ov-muted', {}, `pot ${fmtAmt(e.pot, { bb, units: u })}`)));
       else if (e.type === 'action') {
         const isHero = e.player === hero;
         const kind = e.action === 'bet' || e.action === 'raise' ? 'raise' : e.action;
         const pos = h.positions ? h.positions[e.player] : '';
         const row = el(`li.ov-tl-row${isHero ? '.is-hero' : ''}${e.action === 'fold' ? '.is-fold' : ''}`, {}, el('div.ov-tl-main', {}, el('span.ov-tl-who', {}, isHero ? 'You' : s.game.players[e.player].name, pos ? el('span.ov-tl-pos', {}, pos) : null), el(`span.ov-tl-act.k-${e.allIn ? 'allin' : kind}`, {}, actionText(e, { bb, units: u }))));
-        const hi = heroIdx.indexOf(i);
-        const d = isHero && hi >= 0 ? decs[hi] : null;
+        const d = isHero && numbered ? decisionForAction(decs, own) : null;
+        if (isHero) own++;
         if (d && d.grade && showGrades) row.querySelector('.ov-tl-main').append(gradeChip(d.grade, { compact: true, exact: !!(d.advice && d.advice.source === 'NASH_HU') }));
         list.append(row);
       }

@@ -19,7 +19,7 @@ import { classifyHand } from '../strategy/handinfo.js';
 import { advise, gradeDecision, getBot } from './bridge.js';
 import { el, clear } from './dom.js';
 import * as store from './store.js';
-import { trimAdvice, trimCursor } from './decisionlog.js';
+import { trimAdvice, trimCursor, ownActionNumber } from './decisionlog.js';
 
 const GRADE_ORDER = ['best', 'in-mix', 'fine', 'inaccuracy', 'mistake', 'blunder'];
 const gradeAtLeast = (g, min) => min !== 'off' && GRADE_ORDER.indexOf(g) >= GRADE_ORDER.indexOf(min);
@@ -615,6 +615,9 @@ export class RemoteController {
         index: this.decisions.length,
         hint: this._hintPending,
         handNumber: view.handNumber,
+        // which of this seat's own actions in the hand, counted in the server's full event list for this turn: the
+        // server plays some turns itself (clock, away), and after a reload the mirror's own list starts empty
+        heroAct: ownActionNumber(view.events, view.seat),
         handId: view.handId,
         street: view.street,
         position: view.position,
