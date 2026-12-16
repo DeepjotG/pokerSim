@@ -483,6 +483,7 @@ async function modeMatrix(page, tag) {
       });
     const note = () => page.textContent('.bb-note');
     const disabled = () => page.$$eval('.bb-row input, .bb-row select', (n) => n.filter((x) => x.disabled).map((x) => x.closest('.bb-row').dataset.key));
+    await tpl('abc'); // whatever sits in seat 1 by now, ABC plays the 2% default
     assert((await row('overbet')).val === '2%', `Overbets shows the template's 2%: ${(await row('overbet')).val}`);
     // Solver-lite: Tilt alone keeps Skill 100% and has no effect; a play slider drops Skill, its own reset brings it back
     await tpl('gto');
