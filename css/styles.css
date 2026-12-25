@@ -4003,3 +4003,23 @@ body.mp-waiting #dock .dock-main,
 body.mp-waiting #dock .dock-strip {
   visibility: hidden;
 }
+
+.table-music {
+  width: min(490px, 92vw);
+  color: var(--text);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 20px;
+}
+.table-music::backdrop { background: #0008; }
+.table-music .mp-link-row { margin: 16px 0; }
+.table-music input { flex: 1; min-width: 70px; }
+.table-music small { opacity: .75; }
+.mp-music-heading { margin-right: auto; font-size: 1.15rem; }
+.table-music section { border-top: 1px solid var(--border); padding-top: 12px; margin-top: 12px; }
+.table-music form.mp-link-row { margin: 0 0 6px; }
+.music-results, .music-queue { max-height: 26vh; overflow: auto; overflow-wrap: anywhere; }
+.music-result { display: flex; align-items: center; gap: 12px; padding: 10px 0; font-size: .9rem; }
+.music-result small { display: block; margin-top: 3px; }
+.music-actions { display: grid; gap: 4px; margin-left: auto; flex-shrink: 0; }

@@ -1,3 +1,4 @@
+import { tracks } from './jukebox.js';
 // Multiplayer protocol: constants, client-message validation and room-request sanitising.
 //
 // Shared by the server (src/net/server.js, src/net/room.js) and the browser client: no Node APIs, no DOM. The bot
@@ -49,10 +50,10 @@ import { DEFAULT_SCHEDULE } from '../game/session.js';
 
 export const PROTOCOL_VERSION = 1;
 
-export const CLIENT_TYPES = Object.freeze(['hello', 'join', 'start', 'act', 'sitOut', 'leave', 'pause', 'kick', 'end']);
+export const CLIENT_TYPES = Object.freeze(['hello', 'join', 'start', 'act', 'sitOut', 'leave', 'pause', 'kick', 'end', 'music']);
 export const SERVER_TYPES = Object.freeze(['welcome', 'needName', 'room', 'game', 'hand', 'update', 'action', 'turn', 'yourTurn', 'handEnd', 'gameOver', 'toast', 'pause', 'error']);
 export const ACTION_TYPES = Object.freeze(['fold', 'check', 'call', 'bet', 'raise', 'allin']);
-export const HOST_COMMANDS = Object.freeze(['start', 'pause', 'kick', 'end']);
+export const HOST_COMMANDS = Object.freeze(['start', 'pause', 'kick', 'end', 'music']);
 
 /** Action-clock choices (seconds; 0 = no clock). */
 export const TIMER_OPTIONS = Object.freeze([0, 15, 30, 60]);
@@ -199,6 +200,22 @@ export function validateClientMessage(msg) {
         action.amount = a.amount;
       }
       return { ok: true, msg: { t, turn: msg.turn, action } };
+    }
+    case 'music': {
+      const action = msg.action ?? 'play';
+      if (action === 'share') {
+        if (msg.track === null) return { ok: true, msg: { t, action, track: null } };
+        const { id, title, artist } = msg.track || {};
+        const valid = (v, max) => typeof v === 'string' && v.trim() && v.length <= max && !/[\x00-\x1f]/.test(v);
+        if (!isInt(id) || id <= 0 || !valid(title, 120) || !valid(artist, 100)) return bad('Invalid song link.');
+        return { ok: true, msg: { t, action, track: { id, title, artist } } };
+      }
+      if (action === 'next' || action === 'clear') return { ok: true, msg: { t, action } };
+      if (action !== 'play' && action !== 'add') return bad('Unknown music action.');
+      if (action === 'play' && msg.track === null) return { ok: true, msg: { t, action, track: null } };
+      const track = isInt(msg.track) && tracks[msg.track] ? msg.track : null;
+      if (track === null) return bad('Unknown music track.');
+      return { ok: true, msg: { t, action, track } };
     }
     case 'sitOut':
     case 'pause': {

@@ -710,6 +710,9 @@ export class RemoteController {
   }
 
   // room commands
+  setMusic(track, action) {
+    return this._send({ t: 'music', track, action });
+  }
   sendStart() {
     return this._send({ t: 'start' });
   }

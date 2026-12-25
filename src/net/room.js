@@ -1,3 +1,4 @@
+import { playing, tracks } from './jukebox.js';
 // Multiplayer room: the authoritative game loop of one table, with per-recipient redaction.
 //
 // Transport-agnostic: a connection is { id, send(obj), close(code, reason) } (src/net/server.js wraps a WebSocket;
@@ -25,6 +26,8 @@
 // A Sit & Go drops its unfilled open seats at the start (the seats are renumbered and every seated client gets a
 // fresh `welcome`), keeps timed-out or absent players dealt in (blinded out) and ends with `gameOver` standings.
 
+// Node's Web Crypto object: the same as globalThis.crypto on Node 19+, and also there on Node 18, where that global is missing.
+import { webcrypto } from 'node:crypto';
 import { Session, publicRecord, payoutsFor } from '../game/session.js';
 import { createBot as catalogueBot, resolveDef } from '../bots/brain.js';
 import { tellScale } from '../bots/policy.js';
@@ -63,7 +66,7 @@ export class CryptoRNG {
 
   _u32() {
     if (this._i >= this._buf.length) {
-      globalThis.crypto.getRandomValues(this._buf);
+      webcrypto.getRandomValues(this._buf);
       this._i = 0;
     }
     return this._buf[this._i++];
@@ -116,7 +119,7 @@ export class CryptoRNG {
 /** 128-bit random hex token. */
 export function randomToken(bytes = 16) {
   const b = new Uint8Array(bytes);
-  globalThis.crypto.getRandomValues(b);
+  webcrypto.getRandomValues(b);
   return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
 }
 
@@ -288,6 +291,8 @@ export class Room {
       room: this.code,
       mode: this.mode,
       started: this.started,
+      ...(this.pick && !this.over ? { pick: this.pick } : {}),
+      ...(this.music && !this.over ? { music: { track: this.music.track, queue: this.music.queue, elapsed: this.now() - this.music.start } } : {}),
       paused: this.paused,
       over: this.over,
       waiting: this.waiting,
@@ -399,6 +404,9 @@ export class Room {
           return this._sitOut(c, msg.on);
         case 'leave':
           return this._leave(c);
+        case 'music':
+          if (this.over) return;
+          return this._music(c, msg);
         case 'pause':
           return this._pause(c, msg.on);
         case 'kick':
@@ -465,6 +473,30 @@ export class Room {
 
   _toast(text, kind = 'info') {
     this._broadcast(() => ({ t: 'toast', kind, text }));
+  }
+
+  _music(c, { action, track }) {
+    const now = this.now();
+    if (action === 'share') {
+      this.pick = track;
+      return this._broadcastInfo();
+    }
+    const live = this.music && playing(this.music, now - this.music.start);
+    const queue = live?.queue || [];
+    if (action === 'next' || action === 'clear') {
+      if (!live) return;
+      if (action === 'clear') this.music = { track: live.track, start: now - live.seconds * 1000, queue: [] };
+      else {
+        const next = queue.shift() ?? (live.track + 1) % tracks.length;
+        this.music = { track: next, start: now, queue };
+      }
+    } else if (action === 'add' && live) {
+      if (queue.length >= 15) return this._error(c, 'not_allowed', 'The music queue is full.');
+      this.music = { track: live.track, start: now - live.seconds * 1000, queue: [...queue, track] };
+    } else {
+      this.music = track === null ? null : { track, start: now, queue };
+    }
+    this._broadcastInfo();
   }
 
   _broadcastInfo() {

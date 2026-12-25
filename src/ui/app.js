@@ -22,6 +22,7 @@ import { mountToasts } from './toast.js';
 import { mountDialogs } from './dialogs.js';
 import { gradesShowNow, heldFeedback, lossIsExact, lossOf } from './hud.js';
 import { mountReplay } from './replay.js';
+import { mountMusic } from './music.js';
 import { mountWaiting } from './waiting.js';
 import { shownState, isSettled } from './shown.js';
 import { toastSpot } from './toastspot.js';
@@ -1819,6 +1820,7 @@ function sayClosed(title, text = 'You can start or join another table from the l
 
 /** The server closed the table for this client (kicked, closed, opened elsewhere...): say so, keep the last view. */
 function onRoomClosed(code, text) {
+  music?.update(null);
   roomClosed = { code, text };
   inviteCache = null;
   try {
@@ -1832,7 +1834,9 @@ function onRoomClosed(code, text) {
   sayClosed(text || 'The table has closed.', over ? '' : undefined);
 }
 
+let music;
 function mountRoomUi() {
+  music = mountMusic(controller, btn.sound, toast);
   waiting = mountWaiting(stage, {
     features,
     actions: {
@@ -1848,6 +1852,7 @@ function mountRoomUi() {
     document.body.classList.toggle('mp-waiting', !info.started && !info.over);
     refreshEffectiveSettings();
     waiting.render(info, controller.you);
+    music.update(info.music, info.pick);
     table.presence(info.seats);
     if (info.started && controller.tableState()) controls.render(controller.tableState());
     refreshTopbar();
@@ -1870,6 +1875,7 @@ function mountRoomUi() {
   }, 'welcome'));
   let lostAt = 0;
   controller.on('net', guard(({ status, attempts }) => {
+    if (status === 'reconnecting') music.update(null);
     if (status === 'reconnecting' && attempts === 1) {
       lostAt = Date.now();
       toast('Connection lost: reconnecting…', 'warn');

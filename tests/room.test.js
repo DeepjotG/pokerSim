@@ -1357,7 +1357,7 @@ test('host-only commands are rejected from guests, spectators and newcomers; pau
   const fresh = new FakeConn(T, 'fresh');
   T.room.addClient(fresh); // no hello yet
   for (const c of [ann.conn, spec]) {
-    for (const m of [{ t: 'start' }, { t: 'pause', on: true }, { t: 'kick', seat: 1 }, { t: 'end' }]) {
+    for (const m of [{ t: 'music', track: 0 }, { t: 'start' }, { t: 'pause', on: true }, { t: 'kick', seat: 1 }, { t: 'end' }]) {
       const resp = c.say(m);
       assert.equal(resp.length, 1);
       assert.equal(resp[0].code, 'not_host', `${c.label} ${m.t}`);
@@ -1635,4 +1635,46 @@ test('randomness: crypto RNG, tokens and room codes', () => {
   const def = new Room({ code: CODE, cfg: T.req.cfg, options: T.req.options, log: null });
   assert.ok(def.rng instanceof CryptoRNG);
   def.destroy();
+});
+
+test('table music is shared before play, survives start and can be stopped', () => {
+  const T = makeTable({ seats: [HOST, OPEN, bot('fish')] });
+  const host = T.conn('host', T.room.hostToken);
+  assert.equal(host.say({ t: 'music', track: 999 })[0].code, 'bad_message');
+  assert.equal(host.say({ t: 'music', track: 2 })[0].info.music.track, 2);
+  const late = T.conn('late');
+  assert.ok(late.log.some(m => m.info?.music?.track === 2));
+  host.say({ t: 'start' });
+  assert.equal(T.room.info.music.track, 2);
+  host.say({ t: 'music', track: null });
+  assert.equal(T.room.info.music, undefined);
+});
+
+test('jukebox advances and wraps on the room clock', async () => {
+  const { position, tracks } = await import('../src/net/jukebox.js');
+  const end = tracks.length - 1;
+  assert.deepEqual(position(end, 500), { index: end, seconds: 0.5 });
+  const after = position(end, tracks[end].duration * 1000 + 2500);
+  assert.equal(after.index, 0);
+  assert.ok(Math.abs(after.seconds - 2.5) < 0.001);
+});
+
+test('song sharing is host-only and independent of the jukebox queue', () => {
+  const T = makeTable({ seats: [HOST, OPEN, bot('fish')] });
+  const host = T.conn('host', T.room.hostToken);
+  const guest = T.conn('guest');
+  const track = { id: 123, title: 'Example', artist: 'Example Artist' };
+  const share = { t: 'music', action: 'share', track };
+  assert.equal(guest.say(share)[0].code, 'not_host');
+  assert.equal(host.say({ ...share, track: { ...track, id: 'https://example.org' } })[0].code, 'bad_message');
+  host.say({ t: 'music', track: 0 });
+  host.say({ t: 'music', action: 'add', track: 4 });
+  host.say(share);
+  assert.deepEqual(T.room.info.pick, track);
+  assert.deepEqual(T.room.info.music.queue, [4]);
+  host.say({ t: 'music', action: 'next' });
+  assert.equal(T.room.info.music.track, 4);
+  host.say({ ...share, track: null });
+  assert.equal(T.room.info.pick, undefined);
+  assert.equal(T.room.info.music.track, 4);
 });
